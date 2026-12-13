@@ -114,3 +114,38 @@ test('two halls automatically share this activity and keep independent controls'
   await a.screenshot({ path: info.outputPath('shared-activity.png'), fullPage: true });
   await Promise.all([ca.close(), cb.close(), cc.close()]);
 });
+
+for (const qaMinutes of [0, 5]) {
+  test(`server finishing before browser tick still shows final reminder with ${qaMinutes} minutes QA`, async ({ page }) => {
+    const now = Date.parse('2026-12-13T10:00:00+08:00');
+    const totalMinutes = qaMinutes === 0 ? 30 : 40;
+    const totalMs = totalMinutes * 60_000;
+    const before = qaMinutes === 0 ? ['fiveMinutes', 'twoMinutes'] : ['fiveMinutes', 'twoMinutes', 'timeUp'];
+    let finish: (() => void) | undefined;
+    await page.clock.setFixedTime(now);
+    await page.routeWebSocket('**/api/event/connect', socket => {
+      const send = (finished: boolean) => socket.send(JSON.stringify({
+        type: 'state', serverNow: now + (finished ? 100 : 0), peers: 1,
+        board: { code: 'event', name: '本次活動', createdAt: now, lastActivity: now, halls: [{
+          id: 'hall-one', name: '第1廳', revision: finished ? 1 : 0,
+          timer: { config: { title: '測試議程', totalMinutes, qaMinutes }, status: finished ? 'finished' : 'running',
+            elapsedMs: finished ? totalMs : 0, startedAt: finished ? null : now - totalMs + 100,
+            generation: 'final-reminder', delivered: finished ? ['fiveMinutes', 'twoMinutes', 'timeUp', 'sessionEnd'] : before },
+        }] },
+      }));
+      socket.onMessage(raw => {
+        if (raw === 'ping') { socket.send('pong'); return; }
+        const message = JSON.parse(String(raw));
+        if (message.type === 'sync') socket.send(JSON.stringify({ type: 'clock', clientTime: message.clientTime, serverNow: now }));
+      });
+      finish = () => send(true);
+      send(false);
+    });
+    await page.goto('./');
+    await page.getByRole('textbox', { name: '議程廳號碼' }).fill('1');
+    await page.getByRole('button', { name: '進入我的議程廳' }).click();
+    await expect(page.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
+    finish!();
+    await expect(page.locator('.reminder h3')).toHaveText(qaMinutes === 0 ? '時間到' : '議程結束');
+  });
+}

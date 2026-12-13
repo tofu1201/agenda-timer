@@ -1,5 +1,6 @@
 import { advance, defaults, elapsed, initialTimer, labels, normalize, pause, snapshot, start, threshold, validTimer, WEEK } from '../shared/timer.ts';
 import type { Config, ReminderKind, TimerState } from '../shared/timer.ts';
+import { mergeServerTimer } from '../shared/sync.ts';
 import { buildReport, createSession, dayString, record, recordCrossed } from '../shared/history.ts';
 import type { Action, Board, ClientMessage, DailyReport, Hall, ServerMessage, Session } from '../shared/types.ts';
 
@@ -204,15 +205,16 @@ export class AgendaStore {
       try { data = JSON.parse(event.data); } catch { return; }
       if (data.type === 'state') {
         if (!this.clockSynced) this.offset = data.serverNow - Date.now();
+        let reminder: ReminderKind | undefined;
         for (const hall of data.board.halls) {
           const previous = this.engines.get(hall.id);
-          const timer = structuredClone(hall.timer);
-          if (previous?.generation === timer.generation) timer.delivered = previous.delivered;
-          else { timer.delivered = []; advance(timer, Date.now() + this.offset); }
+          const { timer, reminder: crossed } = mergeServerTimer(hall.timer, previous, Date.now() + this.offset);
           this.engines.set(hall.id, timer);
+          if (crossed && hall.id === this.hallId) reminder = crossed;
         }
         this.board = data.board; this.peers = data.peers; this.connection = 'connected';
         if (!data.board.halls.some(h => h.id === this.hallId)) this.hallId = '';
+        if (reminder) this.remind(reminder);
         write(sessionStorage, 'board', { code: this.code, hallId: this.hallId });
         this.updateWake(); this.tick();
       } else if (data.type === 'clock') {
