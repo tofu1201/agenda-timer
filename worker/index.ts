@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { advance, defaults, initialTimer, normalize, pause, restoreSessionStartedAt, start, threshold, WEEK } from '../shared/timer.ts';
+import { advance, defaults, delay, finish, initialTimer, normalize, pause, restoreSessionStartedAt, start, threshold, WEEK } from '../shared/timer.ts';
 import { buildReport, createSession, record, recordCrossed } from '../shared/history.ts';
 import type { Board, ClientMessage, Hall, ServerMessage, Session } from '../shared/types.ts';
 
@@ -135,9 +135,18 @@ export class AgendaBoard extends DurableObject<Env> {
         } else if (data.action === 'reset') {
           if (session && session.endedAt === null) record(session, 'reset', now, timer);
           hall.timer = initialTimer(timer.config);
+        } else if (data.action === 'delay') {
+          if (timer.status !== 'idle') throw new Error('只有尚未開始的議程可以延後');
+          delay(timer);
+        } else if (data.action === 'finish') {
+          if (timer.status !== 'running' && timer.status !== 'paused') throw new Error('此廳目前沒有進行中的議程');
+          const before = clone(timer);
+          finish(timer, now);
+          if (session) { recordCrossed(session, before, timer); record(session, 'finish', now, timer); }
         } else if (data.action === 'configure') {
           if (timer.status === 'running' || timer.status === 'paused') throw new Error('計時中請先重設，再調整設定');
           hall.timer = initialTimer(normalize(data.config));
+          hall.timer.delayed = Boolean(timer.delayed);
         } else throw new Error('不支援此操作');
         if (session) this.saveSession(session);
         hall.revision += 1;
@@ -177,7 +186,7 @@ export class AgendaBoard extends DurableObject<Env> {
       if (before.delivered.length !== hall.timer.delivered.length) {
         const session = this.getSession(before.generation);
         if (session) { recordCrossed(session, before, hall.timer); this.saveSession(session); }
-        hall.revision += 1; changed = true;
+        changed = true;
       }
     }
     if (changed) this.save();

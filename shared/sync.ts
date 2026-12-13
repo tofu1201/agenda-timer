@@ -7,6 +7,7 @@ export function mergeServerTimer(incoming: TimerState, previous: TimerState | un
   advance(timer, now);
   const crossed = delivered ? kinds.filter(kind => timer.delivered.includes(kind) && !delivered.includes(kind)) : [];
   if (delivered) timer.delivered = kinds.filter(kind => timer.delivered.includes(kind) || delivered.includes(kind));
-  const reminder = timer.config.qaMinutes === 0 && crossed.includes('timeUp') ? 'timeUp' : crossed.at(-1);
+  const reminder = timer.status === 'finished' ? undefined
+    : timer.config.qaMinutes === 0 && crossed.includes('timeUp') ? 'timeUp' : crossed.at(-1);
   return { timer, reminder };
 }

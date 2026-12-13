@@ -1,12 +1,12 @@
 import { zipSync, strToU8 } from 'fflate';
-import { dayString } from '../shared/history.ts';
+import { activeInRange, dayString } from '../shared/history.ts';
 import { labels, timeString } from '../shared/timer.ts';
 import type { DailyReport, EventKind } from '../shared/types.ts';
 
 const xml = (value: unknown) => String(value ?? '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '').replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!);
 const time = (at: number | null) => at === null ? '—' : new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(at);
-const status = { running: '計時中', paused: '休息（暫停）', finished: '已完成', reset: '已重設' };
-const eventLabels: Record<EventKind, string> = { ...labels, start: '開始議程', pause: '暫停／休息', resume: '繼續計時', reset: '重設議程' };
+const status = { running: '計時中', paused: '休息（暫停）', finished: '已結束', reset: '已重設' };
+const eventLabels: Record<EventKind, string> = { ...labels, start: '開始議程', pause: '暫停／休息', resume: '繼續計時', reset: '重設議程', finish: '結束議程' };
 type Row = (string | number)[];
 function tables(report: DailyReport): { name: string; rows: Row[] }[] {
   const summary: Row[] = [['議程廳', '場次', '完成場次', '當日計時合計', '匯出時狀態']];
@@ -15,9 +15,15 @@ function tables(report: DailyReport): { name: string; rows: Row[] }[] {
     summary.push([hall.name, sessions.length, sessions.filter(s => s.status === 'finished').length,
       timeString(sessions.reduce((sum, s) => sum + s.dailyActiveMs, 0)), hall.status]);
   }
-  const sessions: Row[] = [['議程廳', '議程名稱', '開始時間（台北）', '結束時間（台北）', '狀態', '總長（分）', 'Q&A（分）', '當日計時', '暫停次數']];
-  for (const s of report.sessions) sessions.push([s.hallName, s.title, time(s.startedAt), time(s.endedAt), status[s.status],
-    s.config.totalMinutes, s.config.qaMinutes, timeString(s.dailyActiveMs), s.events.filter(e => e.kind === 'pause').length]);
+  const sessions: Row[] = [['議程廳', '議程名稱', '開始時間（台北）', '結束時間（台北）', '狀態', '總長（分）', 'Q&A（分）', '當日計時', '超時時長', '暫停次數']];
+  for (const s of report.sessions) {
+    const activeMs = activeInRange(s, s.startedAt, report.generatedAt, report.generatedAt);
+    const overtimeMs = Math.max(0, activeMs - s.config.totalMinutes * 60_000);
+    const overdue = activeMs >= s.config.totalMinutes * 60_000 && (s.status === 'running' || s.status === 'paused');
+    const label = overdue ? s.status === 'paused' ? '超時暫停' : '超時進行中' : s.status === 'finished' && overtimeMs > 0 ? '超時結束' : status[s.status];
+    sessions.push([s.hallName, s.title, time(s.startedAt), time(s.endedAt), label,
+      s.config.totalMinutes, s.config.qaMinutes, timeString(s.dailyActiveMs), timeString(overtimeMs), s.events.filter(e => e.kind === 'pause').length]);
+  }
   const events: Row[] = [['時間（台北）', '議程廳', '議程名稱', '事件', '已計時']];
   const flat = report.sessions.flatMap(s => s.events.filter(e => dayString(e.at) === report.day).map(e => ({ s, e }))).sort((a, b) => a.e.at - b.e.at);
   for (const { s, e } of flat) events.push([time(e.at), s.hallName, s.title, eventLabels[e.kind], timeString(e.elapsedMs)]);
@@ -68,7 +74,7 @@ async function png(report: DailyReport) {
   let y = 290;
   for (const sheet of sheets) {
     text(sheet.name, 64, y, 28, '#ffb36b'); y += 24;
-    const widths = sheet.rows[0].length === 5 ? [330, 210, 210, 330, 360] : [150, 250, 165, 165, 145, 125, 125, 140, 135];
+    const widths = sheet.rows[0].length === 5 ? [330, 210, 210, 330, 360] : [140, 190, 155, 155, 170, 105, 105, 130, 140, 110];
     sheet.rows.forEach((row, r) => {
       ctx.fillStyle = r === 0 ? '#26364a' : r % 2 ? '#17222e' : '#1a2735'; ctx.fillRect(48, y, 1504, 54);
       let x = 64;

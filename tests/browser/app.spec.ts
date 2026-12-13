@@ -34,10 +34,21 @@ test('manual timing, all reminder boundaries, pause and exports', async ({ page 
   await expect(page.locator('.session-start')).toContainText('尚未開始');
   await expect(page.getByRole('button', { name: '開始議程', exact: true })).toBeEnabled();
   await page.screenshot({ path: info.outputPath('desktop.png'), fullPage: true });
+  await page.getByRole('button', { name: '延後', exact: true }).click();
+  await expect(page.locator('.timer-card .status-pill')).toContainText('已延後');
+  await expect(page.locator('.session-start')).toContainText('尚未開始');
+  await page.clock.fastForward(60000);
+  await expect(page.getByRole('timer')).toHaveText('35:00');
+  await expect(page.locator('.session-start time')).toHaveCount(0);
+  await page.getByRole('button', { name: '取消延後', exact: true }).click();
+  await expect(page.getByRole('button', { name: '延後', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '延後', exact: true }).click();
   await page.getByRole('button', { name: '開始議程', exact: true }).click();
   const started = page.locator('.session-start time');
-  await expect(started).toHaveText('10:00:00');
-  await expect(started).toHaveAttribute('datetime', '2026-12-13T02:00:00.000Z');
+  await expect(started).toHaveText('10:01:00');
+  await expect(started).toHaveAttribute('datetime', '2026-12-13T02:01:00.000Z');
+  await expect(page.locator('.timer-card .status-pill')).not.toContainText('已延後');
+  await expect(page.getByRole('button', { name: '取消延後', exact: true })).toHaveCount(0);
   await page.clock.fastForward(1800000);
   await expect(page.getByRole('dialog')).toContainText('剩下 5 分鐘');
   await page.getByRole('button', { name: '已舉牌，繼續計時' }).click();
@@ -47,9 +58,9 @@ test('manual timing, all reminder boundaries, pause and exports', async ({ page 
   await page.getByRole('button', { name: '暫停／休息', exact: true }).click();
   const paused = await page.getByRole('timer').innerText();
   await page.clock.fastForward(600000); await expect(page.getByRole('timer')).toHaveText(paused);
-  await expect(started).toHaveText('10:00:00');
+  await expect(started).toHaveText('10:01:00');
   await page.getByRole('button', { name: '繼續計時', exact: true }).click();
-  await expect(started).toHaveAttribute('datetime', '2026-12-13T02:00:00.000Z');
+  await expect(started).toHaveAttribute('datetime', '2026-12-13T02:01:00.000Z');
   await page.clock.fastForward(120000);
   await expect(page.getByRole('dialog')).toContainText('時間到');
   await expect(page.getByRole('timer')).toHaveText('05:00');
@@ -58,9 +69,20 @@ test('manual timing, all reminder boundaries, pause and exports', async ({ page 
   expect(Math.abs(rect!.x + rect!.width / 2 - size.width / 2)).toBeLessThan(2);
   expect(Math.abs(rect!.y + rect!.height / 2 - size.height / 2)).toBeLessThan(2);
   await page.keyboard.press('Escape');
-  await page.clock.fastForward(300000); await expect(page.getByRole('dialog')).toContainText('議程結束');
-  await page.getByRole('button', { name: '知道了', exact: true }).click();
-  await expect(started).toHaveText('10:00:00');
+  await page.clock.fastForward(300000); await expect(page.locator('.reminder h3')).toHaveText('預定時間到');
+  await page.getByRole('button', { name: '還在進行', exact: true }).click();
+  await expect(page.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
+  await page.clock.fastForward(120000);
+  await expect(page.getByRole('timer')).toHaveText('+02:00');
+  await expect(page.locator('.phase-label')).toHaveText('超時進行中');
+  await expect(page.locator('.reminder')).toHaveCount(0);
+  await expect(started).toHaveText('10:01:00');
+  await page.getByRole('button', { name: '結束議程', exact: true }).click();
+  await expect(page.locator('.timer-card .status-pill')).toHaveText('已結束');
+  await expect(page.locator('.phase-label')).toHaveText('本場議程已結束');
+  const finalTime = await page.getByRole('timer').innerText();
+  await page.clock.fastForward(60000);
+  await expect(page.getByRole('timer')).toHaveText(finalTime);
   await navigate(page, '當日報表');
   await expect(page).toHaveURL(/#reports$/);
   await expect(page.getByRole('timer')).toHaveCount(0);
@@ -73,9 +95,19 @@ test('manual timing, all reminder boundaries, pause and exports', async ({ page 
     if (format === 'Excel') {
       const files = unzipSync(bytes); expect(Object.keys(files)).toContain('xl/worksheets/sheet3.xml');
       expect(strFromU8(files['xl/worksheets/sheet3.xml'])).toContain('剩下 5 分鐘');
-      expect(strFromU8(files['xl/worksheets/sheet2.xml'])).toContain('已完成');
+      expect(strFromU8(files['xl/worksheets/sheet2.xml'])).toContain('超時結束');
+      expect(strFromU8(files['xl/worksheets/sheet2.xml'])).toContain('10:53:00');
+      expect(strFromU8(files['xl/worksheets/sheet2.xml'])).toContain('42:00');
+      expect(strFromU8(files['xl/worksheets/sheet2.xml'])).toContain('超時時長');
+      expect(strFromU8(files['xl/worksheets/sheet2.xml'])).toContain('02:00');
+      expect(strFromU8(files['xl/worksheets/sheet3.xml'])).toContain('結束議程');
     } else if (format === 'PNG 圖片') expect(bytes.subarray(1, 4).toString()).toBe('PNG');
-    else { expect(bytes.toString()).toContain('操作與提醒紀錄'); expect(bytes.toString()).toContain('繼續計時'); }
+    else {
+      expect(bytes.toString()).toContain('操作與提醒紀錄'); expect(bytes.toString()).toContain('繼續計時');
+      expect(bytes.toString()).toContain('預定時間到'); expect(bytes.toString()).toContain('10:53:00');
+      expect(bytes.toString()).toContain('42:00');
+      expect(bytes.toString()).toContain('超時結束'); expect(bytes.toString()).toContain('結束議程');
+    }
   }
   expect(errors).toEqual([]);
 });
@@ -103,6 +135,30 @@ test('settings use a modal, preview does not start timing, and refresh preserves
   await page.getByRole('button', { name: '本廳設定', exact: true }).click();
   await expect(settings.getByRole('textbox', { name: '議程名稱' })).toBeDisabled();
   await settings.getByRole('button', { name: '完成', exact: true }).click();
+});
+
+test('a no-QA deadline reminder keeps counting and ends only through its finish button', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-13T09:59:59+08:00') });
+  await page.clock.pauseAt(new Date('2026-12-13T10:00:00+08:00'));
+  await page.goto('./?solo=1');
+  await page.getByRole('button', { name: '本廳設定', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: '本廳設定', exact: true });
+  await settings.getByRole('spinbutton', { name: 'Q&A（分鐘）' }).fill('0');
+  await settings.getByRole('button', { name: '完成', exact: true }).click();
+  await page.getByRole('button', { name: '開始議程', exact: true }).click();
+  await page.clock.fastForward(2400000);
+  await expect(page.locator('.reminder h3')).toHaveText('時間到');
+  await expect(page.getByRole('dialog').getByRole('button', { name: '還在進行', exact: true })).toBeVisible();
+  await page.clock.fastForward(120000);
+  await expect(page.getByRole('timer')).toHaveText('+02:00');
+  await page.getByRole('dialog').getByRole('button', { name: '結束議程', exact: true }).click();
+  await expect(page.locator('.reminder')).toHaveCount(0);
+  await expect(page.locator('.timer-card .status-pill')).toHaveText('已結束');
+  await expect(page.getByRole('button', { name: '準備下一場', exact: true })).toBeVisible();
+  const finalTime = await page.getByRole('timer').innerText();
+  await page.clock.fastForward(60000);
+  await expect(page.getByRole('timer')).toHaveText(finalTime);
+  await expect(page.locator('.reminder')).toHaveCount(0);
 });
 
 test('three pages navigate on mobile without horizontal overflow', async ({ page }, info) => {
@@ -166,6 +222,11 @@ test('two halls share activity status while controls and original start times re
     await expect(a.locator('.hall-card', { hasText: nameB })).toContainText('休息中');
     await expect(a.locator('.hall-card', { hasText: nameB }).locator('.hall-start')).toContainText('尚未開始');
     await navigate(a, '本廳計時');
+    await navigate(b, '各廳狀態');
+    await a.getByRole('button', { name: '延後', exact: true }).click();
+    await expect(b.locator('.hall-card', { hasText: nameA })).toContainText('已延後');
+    await expect(b.locator('.hall-card', { hasText: nameA }).locator('.hall-start time')).toHaveCount(0);
+    await navigate(b, '本廳計時');
     await Promise.all([a.getByRole('button', { name: '開始議程', exact: true }).click(), b.getByRole('button', { name: '開始議程', exact: true }).click()]);
     const startedA = a.locator('.session-start time'), startedB = b.locator('.session-start time');
     await expect(startedA).toHaveAttribute('datetime', /T.*Z$/);
@@ -176,6 +237,7 @@ test('two halls share activity status while controls and original start times re
     await navigate(a, '各廳狀態'); await navigate(b, '各廳狀態');
     await expect(a.locator('.hall-card', { hasText: nameB })).toContainText('計時中');
     await expect(b.locator('.hall-card', { hasText: nameA })).toContainText('計時中');
+    await expect(b.locator('.hall-card', { hasText: nameA })).not.toContainText('已延後');
     await expect(b.locator('.hall-card', { hasText: nameA }).locator('.hall-start time')).toHaveText(taipeiTime(atA, false));
     await expect(a.locator('.hall-card', { hasText: nameB }).locator('.hall-start time')).toHaveText(taipeiTime(atB, false));
     await navigate(a, '本廳計時');
@@ -227,40 +289,78 @@ test('two halls share activity status while controls and original start times re
 });
 
 for (const qaMinutes of [0, 5]) {
-  test(`server finishing before browser tick still shows final reminder with ${qaMinutes} minutes QA`, async ({ page }) => {
+  test(`server deadline before browser tick allows continued overtime and manual finish with ${qaMinutes} minutes QA`, async ({ page, context }) => {
     const now = Date.parse('2026-12-13T10:00:00+08:00');
     const totalMinutes = qaMinutes === 0 ? 30 : 40;
     const totalMs = totalMinutes * 60_000;
     const before = qaMinutes === 0 ? ['fiveMinutes', 'twoMinutes'] : ['fiveMinutes', 'twoMinutes', 'timeUp'];
-    let finish: (() => void) | undefined;
+    let phase: 'before' | 'due' | 'overtime' | 'finished' = 'before';
+    let finishRequests = 0;
+    const emitters: (() => void)[] = [];
+    const publish = (next: 'before' | 'due' | 'overtime' | 'finished') => { phase = next; for (const send of emitters) send(); };
     await page.clock.setFixedTime(now);
-    await page.routeWebSocket('**/api/event/connect', socket => {
-      const send = (finished: boolean) => socket.send(JSON.stringify({
-        type: 'state', serverNow: now + (finished ? 100 : 0), peers: 1,
-        board: { code: 'event', name: '本次活動', createdAt: now, lastActivity: now, halls: [{
-          id: 'hall-one', name: '第1廳', revision: finished ? 1 : 0,
-          timer: { config: { title: '測試議程', totalMinutes, qaMinutes }, status: finished ? 'finished' : 'running',
-            elapsedMs: finished ? totalMs : 0, startedAt: finished ? null : now - totalMs + 100,
-            sessionStartedAt: now - totalMs + 100,
-            generation: 'final-reminder', delivered: finished ? ['fiveMinutes', 'twoMinutes', 'timeUp', 'sessionEnd'] : before },
-        }] },
-      }));
+    await context.routeWebSocket('**/api/event/connect', socket => {
+      const send = () => {
+        const crossed = phase !== 'before', finished = phase === 'finished';
+        socket.send(JSON.stringify({
+          type: 'state', serverNow: now, peers: emitters.length,
+          board: { code: 'event', name: '本次活動', createdAt: now, lastActivity: now, halls: [{
+            id: 'hall-one', name: '第1廳', revision: finished ? 1 : 0,
+            timer: { config: { title: '測試議程', totalMinutes, qaMinutes }, status: finished ? 'finished' : 'running',
+              elapsedMs: phase === 'overtime' || finished ? totalMs + 120000 : crossed ? totalMs : 0,
+              startedAt: finished ? null : crossed ? now : now - totalMs + 100,
+              sessionStartedAt: now - totalMs + 100, delayed: false,
+              generation: 'final-reminder', delivered: crossed ? ['fiveMinutes', 'twoMinutes', 'timeUp', 'sessionEnd'] : before },
+          }, {
+            id: 'hall-two', name: '第2廳', revision: 0,
+            timer: { config: { title: '另一廳議程', totalMinutes: 40, qaMinutes: 5 }, status: 'idle',
+              elapsedMs: 0, startedAt: null, sessionStartedAt: null, delayed: false,
+              generation: 'other-hall', delivered: [] },
+          }] },
+        }));
+      };
       socket.onMessage(raw => {
         if (raw === 'ping') { socket.send('pong'); return; }
         const message = JSON.parse(String(raw));
         if (message.type === 'sync') socket.send(JSON.stringify({ type: 'clock', clientTime: message.clientTime, serverNow: now }));
+        if (message.type === 'command' && message.action === 'finish' && message.hallId === 'hall-one') {
+          finishRequests += 1;
+          socket.send(JSON.stringify({ type: 'ack', id: message.id }));
+          publish('finished');
+        }
       });
-      finish = () => send(true);
-      send(false);
+      emitters.push(send);
+      send();
     });
     await page.goto('./');
     await enterHall(page, '1');
     await expect(page.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
     await expect(page.locator('.reminder')).toHaveCount(0);
-    finish!();
-    await expect(page.locator('.reminder h3')).toHaveText(qaMinutes === 0 ? '時間到' : '議程結束');
-    await page.getByRole('button', { name: '知道了', exact: true }).click();
-    finish!();
+    const observer = await context.newPage();
+    await observer.clock.setFixedTime(now);
+    await observer.goto('./'); await enterHall(observer, '2');
+    await navigate(observer, '各廳狀態');
+    const observedHall = observer.locator('.hall-card', { hasText: '第1廳' });
+    publish('due');
+    await expect(page.locator('.reminder h3')).toHaveText(qaMinutes === 0 ? '時間到' : '預定時間到');
+    await expect(observer.locator('.reminder')).toHaveCount(0);
+    await page.getByRole('dialog').getByRole('button', { name: '還在進行', exact: true }).click();
+    await expect(page.getByRole('timer')).toHaveText('+00:00');
+    await expect(page.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
+    publish('overtime');
+    await expect(page.getByRole('timer')).toHaveText('+02:00');
+    await expect(page.locator('.phase-label')).toHaveText('超時進行中');
+    await expect(observedHall).toContainText('超時中');
+    await expect(observedHall).toContainText('+02:00');
+    await expect(observedHall).not.toContainText('本場已完成');
+    publish('overtime');
     await expect(page.locator('.reminder')).toHaveCount(0);
+    await page.locator('.timer-card').getByRole('button', { name: '結束議程', exact: true }).click();
+    await expect(page.locator('.timer-card .status-pill')).toHaveText('已結束');
+    await expect(page.getByRole('button', { name: '準備下一場', exact: true })).toBeVisible();
+    await expect(observedHall.locator('.hall-status')).toHaveText('休息中');
+    await expect(observedHall.locator('.hall-status')).not.toHaveClass(/running/);
+    await expect(observedHall).toContainText('本場已完成');
+    expect(finishRequests).toBe(1);
   });
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { initialTimer, advance, start, pause, elapsed, normalize, restoreSessionStartedAt, snapshot, threshold, kinds, timeString, validTimer, WEEK } from '../shared/timer.ts';
+import { initialTimer, advance, delay, finish, start, pause, elapsed, normalize, restoreSessionStartedAt, snapshot, threshold, kinds, timeString, validTimer, WEEK } from '../shared/timer.ts';
 import { buildReport, createSession, dayRange, dayString, record, recordCrossed, activeInRange } from '../shared/history.ts';
 
 test('manual start and exact default 30/33/35/40 minute boundaries', () => {
@@ -12,7 +12,10 @@ test('manual start and exact default 30/33/35/40 minute boundaries', () => {
     const due = 1000 + threshold(kind, t.config);
     assert.equal(advance(t, due - 1), undefined); assert.equal(advance(t, due), kind); assert.equal(advance(t, due), undefined);
   }
-  assert.equal(t.status, 'finished'); assert.equal(snapshot(t, 9999999).remaining, 0);
+  assert.equal(t.status, 'running'); assert.equal(snapshot(t, 9999999).remaining, 0);
+  assert.equal(snapshot(t, 2401000).overdue, true);
+  assert.equal(snapshot(t, 2401000).overtimeMs, 0);
+  assert.equal(advance(t, 9999999), undefined);
 });
 test('delayed ticks consume stale reminders and only display latest', () => {
   const t = initialTimer(); start(t, 0);
@@ -29,9 +32,11 @@ test('Q&A starts at 35 minutes with five minutes remaining', () => {
   assert.equal(snapshot(t, 2100000).qa, true); assert.equal(snapshot(t, 2100000).remaining, 300000);
   assert.equal(snapshot(t, 2100000).progress, 0);
 });
-test('no Q&A keeps the time-up sign when the session ends', () => {
+test('no Q&A keeps the time-up sign and continues past the scheduled duration', () => {
   const t = initialTimer({ title: 'test', totalMinutes: 30, qaMinutes: 0 }); start(t, 0);
-  assert.equal(advance(t, 1800000), 'timeUp'); assert.equal(t.status, 'finished');
+  assert.equal(advance(t, 1800000), 'timeUp'); assert.equal(t.status, 'running');
+  assert.equal(advance(t, 1860000), undefined);
+  assert.equal(snapshot(t, 1860000).overtimeMs, 60_000);
 });
 test('independent halls cannot change each other', () => {
   const a = initialTimer(), b = initialTimer(); start(a, 0);
@@ -41,6 +46,7 @@ test('independent halls cannot change each other', () => {
 test('idle, paused and finished halls are resting', () => {
   const t = initialTimer(); assert.equal(snapshot(t, 0).resting, true);
   start(t, 0); assert.equal(snapshot(t, 0).resting, false); pause(t, 1000); assert.equal(snapshot(t, 1000).resting, true);
+  finish(t, 2000); assert.equal(snapshot(t, 2000).resting, true);
 });
 test('duplicate start and persisted state keep the same anchor', () => {
   const t = initialTimer(); start(t, 100); start(t, 200); assert.equal(elapsed(t, 1100), 1000);
@@ -63,6 +69,8 @@ test('the first start time survives pause, resume, persistence and completion', 
   assert.equal(validTimer(restored), true);
   assert.equal(restored.sessionStartedAt, first);
   advance(restored, first + 240_000 + 40 * 60_000);
+  assert.equal(restored.status, 'running');
+  finish(restored, first + 240_000 + 41 * 60_000);
   assert.equal(restored.status, 'finished');
   assert.equal(restored.startedAt, null);
   assert.equal(restored.sessionStartedAt, first);
@@ -71,6 +79,65 @@ test('the first start time survives pause, resume, persistence and completion', 
   assert.notEqual(next.generation, restored.generation);
   start(next, first + 50 * 60_000);
   assert.equal(next.sessionStartedAt, first + 50 * 60_000);
+});
+test('delaying a hall never starts its timer and resets clear the delay', () => {
+  const t = initialTimer();
+  delay(t);
+  assert.equal(t.delayed, true);
+  assert.equal(t.status, 'idle');
+  assert.equal(t.sessionStartedAt, null);
+  assert.equal(t.startedAt, null);
+  assert.equal(elapsed(t, 99_999_999), 0);
+  assert.equal(advance(t, 99_999_999), undefined);
+  delay(t);
+  assert.equal(t.delayed, false);
+  delay(t);
+  const restored = JSON.parse(JSON.stringify(t));
+  assert.equal(validTimer(restored), true);
+  assert.equal(restored.delayed, true);
+  start(restored, 1000);
+  assert.equal(restored.delayed, false);
+  assert.equal(restored.sessionStartedAt, 1000);
+  delay(restored);
+  assert.equal(restored.delayed, false);
+  assert.equal(initialTimer(t.config).delayed, false);
+  assert.equal(validTimer({ ...t, delayed: 'yes' }), false);
+});
+test('overtime pauses and resumes without counting the break or repeating reminders', () => {
+  const t = initialTimer();
+  start(t, 1000);
+  assert.equal(advance(t, 40 * 60_000 + 1000), 'sessionEnd');
+  assert.equal(t.status, 'running');
+  pause(t, 42 * 60_000 + 1000);
+  assert.equal(snapshot(t, 60 * 60_000).overtimeMs, 2 * 60_000);
+  assert.equal(snapshot(t, 60 * 60_000).overdue, true);
+  start(t, 60 * 60_000 + 1000);
+  assert.equal(snapshot(t, 61 * 60_000 + 1000).overtimeMs, 3 * 60_000);
+  assert.equal(advance(t, 61 * 60_000 + 1000), undefined);
+  assert.equal(t.sessionStartedAt, 1000);
+  finish(t, 61 * 60_000 + 1000);
+  assert.equal(t.status, 'finished');
+  assert.equal(t.startedAt, null);
+  assert.equal(snapshot(t, 99_999_999).elapsed, 43 * 60_000);
+  assert.equal(snapshot(t, 99_999_999).overtimeMs, 3 * 60_000);
+  assert.equal(snapshot(t, 99_999_999).overdue, false);
+  assert.equal(snapshot(t, 99_999_999).next, undefined);
+  start(t, 99_999_999);
+  assert.equal(t.status, 'finished');
+});
+test('finishing an early or paused session freezes the actual elapsed time', () => {
+  const idle = initialTimer();
+  finish(idle, 1000);
+  assert.equal(idle.status, 'idle');
+  assert.equal(idle.sessionStartedAt, null);
+  start(idle, 1000);
+  pause(idle, 61_000);
+  finish(idle, 600_000);
+  assert.equal(idle.status, 'finished');
+  assert.equal(elapsed(idle, 99_999_999), 60_000);
+  assert.equal(idle.sessionStartedAt, 1000);
+  assert.equal(snapshot(idle, 99_999_999).next, undefined);
+  assert.equal(advance(idle, 99_999_999), undefined);
 });
 test('legacy sessions recover the original time from history rather than the resume anchor', () => {
   const t = initialTimer();
@@ -128,10 +195,46 @@ test('daily report clips midnight sessions and excludes pauses', () => {
   const begin = dayRange('2026-12-13')[0];
   const s = { id: '1', hallId: 'a', hallName: 'A 廳', title: '跨日', config: normalize(), startedAt: begin - 60000, endedAt: begin + 180000, status: 'finished', events: [
     { kind: 'start', at: begin - 60000, elapsedMs: 0 }, { kind: 'pause', at: begin + 60000, elapsedMs: 120000 },
-    { kind: 'resume', at: begin + 120000, elapsedMs: 120000 }, { kind: 'sessionEnd', at: begin + 180000, elapsedMs: 180000 },
+    { kind: 'resume', at: begin + 120000, elapsedMs: 120000 }, { kind: 'finish', at: begin + 180000, elapsedMs: 180000 },
   ] };
   const report = buildReport({ name: '活動', halls: [] }, [s], '2026-12-13', begin + 240000);
   assert.equal(report.sessions[0].dailyActiveMs, 120000);
+});
+test('scheduled reminders keep history open until an actual finish and reports include overtime', () => {
+  const first = dayRange('2026-12-13')[0] + 12 * 60 * 60_000;
+  const hall = { id: 'a', name: 'A', revision: 0, timer: initialTimer() };
+  start(hall.timer, first);
+  const session = createSession(hall, first);
+  const before = structuredClone(hall.timer);
+  advance(hall.timer, first + 40 * 60_000);
+  recordCrossed(session, before, hall.timer);
+  assert.equal(session.endedAt, null);
+  assert.equal(session.status, 'running');
+  assert.equal(session.events.find(event => event.kind === 'sessionEnd').at, first + 40 * 60_000);
+  const delayed = { id: 'b', name: 'B', revision: 0, timer: initialTimer() };
+  delay(delayed.timer);
+  const now = first + 43 * 60_000;
+  const running = buildReport({ name: '活動', halls: [hall, delayed] }, [session], '2026-12-13', now);
+  assert.equal(running.halls[0].status, '超時中');
+  assert.equal(running.halls[1].status, '延後開始');
+  assert.equal(running.sessions[0].dailyActiveMs, 43 * 60_000);
+  pause(hall.timer, now); record(session, 'pause', now, hall.timer);
+  assert.equal(buildReport({ name: '活動', halls: [hall] }, [session], '2026-12-13', now).halls[0].status, '超時暫停');
+  finish(hall.timer, now + 5 * 60_000); record(session, 'finish', now + 5 * 60_000, hall.timer);
+  assert.equal(session.endedAt, now + 5 * 60_000);
+  assert.equal(session.status, 'finished');
+  assert.equal(session.events.at(-1).kind, 'finish');
+  assert.equal(session.events.at(-1).elapsedMs, 43 * 60_000);
+  assert.equal(activeInRange(session, first, first + 60 * 60_000, first + 60 * 60_000), 43 * 60_000);
+});
+test('reset still closes the previous session as an interruption', () => {
+  const hall = { id: 'a', name: 'A', revision: 0, timer: initialTimer() };
+  start(hall.timer, 1000);
+  const session = createSession(hall, 1000);
+  record(session, 'reset', 61_000, hall.timer);
+  assert.equal(session.endedAt, 61_000);
+  assert.equal(session.status, 'reset');
+  assert.equal(activeInRange(session, 0, 100_000, 100_000), 60_000);
 });
 test('reports enforce seven-day retention and exclude another day', () => {
   const now = Date.parse('2026-12-13T12:00:00+08:00');

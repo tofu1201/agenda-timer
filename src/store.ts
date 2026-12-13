@@ -1,4 +1,4 @@
-import { advance, defaults, elapsed, initialTimer, labels, normalize, pause, snapshot, start, threshold, validTimer, WEEK } from '../shared/timer.ts';
+import { advance, defaults, delay, elapsed, finish, initialTimer, labels, normalize, pause, snapshot, start, threshold, validTimer, WEEK } from '../shared/timer.ts';
 import type { Config, ReminderKind, TimerState } from '../shared/timer.ts';
 import { mergeServerTimer } from '../shared/sync.ts';
 import { buildReport, createSession, dayString, record, recordCrossed } from '../shared/history.ts';
@@ -136,6 +136,8 @@ export class AgendaStore {
     const timer = this.local.timer;
     if (action === 'start' && timer.status !== 'idle' && timer.status !== 'paused') return;
     if (action === 'pause' && timer.status !== 'running') return;
+    if (action === 'delay' && timer.status !== 'idle') return;
+    if (action === 'finish' && timer.status !== 'running' && timer.status !== 'paused') return;
     let session = this.sessions.find(s => s.id === timer.generation);
     if (action === 'start') {
       const idle = timer.status === 'idle'; start(timer, now);
@@ -143,9 +145,16 @@ export class AgendaStore {
       else if (session) record(session, 'resume', now, timer);
     } else if (action === 'pause') {
       pause(timer, now); if (session) record(session, 'pause', now, timer);
+    } else if (action === 'delay') {
+      delay(timer);
+    } else if (action === 'finish') {
+      finish(timer, now); if (session) record(session, 'finish', now, timer);
+      this.dismiss();
     } else if (action === 'reset' || action === 'configure') {
       if (session && session.endedAt === null) record(session, 'reset', now, timer);
-      this.local.timer = initialTimer(config || timer.config); this.popup = undefined;
+      this.local.timer = initialTimer(config || timer.config);
+      if (action === 'configure') this.local.timer.delayed = timer.delayed;
+      this.popup = undefined;
     }
     this.persist(); this.updateWake(); this.emit();
   }
@@ -165,7 +174,8 @@ export class AgendaStore {
       try {
         this.desktop?.close();
         this.desktop = new Notification(`${this.hall.name} · ${labels[kind]}`, {
-          body: kind === 'sessionEnd' ? '本場議程已結束。' : '請確認並舉牌提醒講者。', silent: true,
+          body: kind === 'sessionEnd' || kind === 'timeUp' && this.config.qaMinutes === 0
+            ? '本場預定時間已到，請確認是否仍在進行。' : '請確認並舉牌提醒講者。', silent: true,
           tag: 'agenda-timer', icon: new URL('icon.svg', document.baseURI).href,
         });
         this.desktop.onclick = () => { window.focus(); this.desktop?.close(); };
@@ -210,7 +220,12 @@ export class AgendaStore {
           const previous = this.engines.get(hall.id);
           const { timer, reminder: crossed } = mergeServerTimer(hall.timer, previous, Date.now() + this.offset);
           this.engines.set(hall.id, timer);
-          if (crossed && hall.id === this.hallId) reminder = crossed;
+          if (hall.id === this.hallId) {
+            if ((timer.status === 'finished' || previous && previous.generation !== timer.generation) && !this.popup?.preview) {
+              this.popup = undefined; this.desktop?.close();
+            }
+            if (crossed && timer.status !== 'finished') reminder = crossed;
+          }
         }
         this.board = data.board; this.peers = data.peers; this.connection = 'connected';
         if (!data.board.halls.some(h => h.id === this.hallId)) this.hallId = '';

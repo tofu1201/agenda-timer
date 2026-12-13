@@ -1,4 +1,4 @@
-import { WEEK, kinds, threshold, elapsed } from './timer.ts';
+import { WEEK, kinds, threshold, elapsed, snapshot } from './timer.ts';
 import type { TimerState } from './timer.ts';
 import type { Board, DailyReport, EventKind, Hall, Session } from './types.ts';
 
@@ -21,15 +21,12 @@ export function record(session: Session, kind: EventKind, now: number, timer: Ti
   if (kind === 'pause') session.status = 'paused';
   if (kind === 'resume') session.status = 'running';
   if (kind === 'reset') { session.status = 'reset'; session.endedAt = now; }
+  if (kind === 'finish') { session.status = 'finished'; session.endedAt = now; }
 }
 export function recordCrossed(session: Session, before: TimerState, after: TimerState) {
   for (const kind of kinds.filter(k => !before.delivered.includes(k) && after.delivered.includes(k))) {
     const at = (before.startedAt ?? session.startedAt) + threshold(kind, before.config) - before.elapsedMs;
     session.events.push({ kind, at, elapsedMs: threshold(kind, before.config) });
-  }
-  if (after.status === 'finished') {
-    session.status = 'finished';
-    session.endedAt = (before.startedAt ?? session.startedAt) + before.config.totalMinutes * 60_000 - before.elapsedMs;
   }
 }
 export function activeInRange(session: Session, from: number, to: number, now: number): number {
@@ -38,7 +35,7 @@ export function activeInRange(session: Session, from: number, to: number, now: n
   const add = (end: number) => { if (open !== null) total += Math.max(0, Math.min(end, to, now) - Math.max(open, from)); open = null; };
   for (const event of session.events) {
     if (event.kind === 'start' || event.kind === 'resume') open = event.at;
-    if (event.kind === 'pause' || event.kind === 'reset') add(event.at);
+    if (event.kind === 'pause' || event.kind === 'reset' || event.kind === 'finish') add(event.at);
   }
   if (open !== null) add(session.endedAt ?? now);
   return total;
@@ -48,7 +45,9 @@ export function buildReport(board: Pick<Board, 'name' | 'halls'>, sessions: Sess
   if (end <= now - WEEK || begin > now) throw new Error('僅能匯出最近 7 天的紀錄');
   return { boardName: board.name, day, generatedAt: now,
     halls: board.halls.map(h => ({ id: h.id, name: h.name,
-      status: h.timer.status === 'running' ? '計時中' : '休息中' })),
+      status: h.timer.status === 'idle' && h.timer.delayed ? '延後開始'
+        : snapshot(h.timer, now).overdue ? h.timer.status === 'paused' ? '超時暫停' : '超時中'
+        : h.timer.status === 'running' ? '計時中' : h.timer.status === 'finished' ? '已結束' : '休息中' })),
     sessions: sessions.filter(s => s.startedAt >= now - WEEK && s.startedAt < end && (s.endedAt === null || s.endedAt >= begin))
       .sort((a, b) => a.startedAt - b.startedAt)
       .map(s => ({ ...s, dailyActiveMs: activeInRange(s, begin, end, now) })) };
