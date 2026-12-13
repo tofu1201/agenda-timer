@@ -133,6 +133,8 @@ export class AgendaStore {
     this.tick();
     const now = Date.now();
     const timer = this.local.timer;
+    if (action === 'start' && timer.status !== 'idle' && timer.status !== 'paused') return;
+    if (action === 'pause' && timer.status !== 'running') return;
     let session = this.sessions.find(s => s.id === timer.generation);
     if (action === 'start') {
       const idle = timer.status === 'idle'; start(timer, now);
