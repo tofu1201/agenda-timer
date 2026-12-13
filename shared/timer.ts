@@ -2,6 +2,7 @@ export type Config = { title: string; totalMinutes: number; qaMinutes: number };
 export type Status = 'idle' | 'running' | 'paused' | 'finished';
 export const kinds = ['fiveMinutes', 'twoMinutes', 'timeUp', 'sessionEnd'] as const;
 export type ReminderKind = typeof kinds[number];
+export type ReminderProjection = { kind: ReminderKind; at: number | null; occurred: boolean };
 export const labels: Record<ReminderKind, string> = {
   fiveMinutes: '剩下 5 分鐘', twoMinutes: '剩下 2 分鐘', timeUp: '時間到', sessionEnd: '預定時間到',
 };
@@ -59,6 +60,16 @@ export function validTimer(input: unknown): input is TimerState {
 }
 export function elapsed(timer: TimerState, now: number): number {
   return timer.elapsedMs + (timer.status === 'running' && timer.startedAt !== null ? Math.max(0, now - timer.startedAt) : 0);
+}
+export function reminderSchedule(timer: TimerState, now: number): ReminderProjection[] {
+  const passed = elapsed(timer, now);
+  return kinds.map(kind => {
+    const due = threshold(kind, timer.config);
+    const occurred = timer.delivered.includes(kind) || passed >= due;
+    const at = timer.status === 'running' && timer.startedAt !== null && due > timer.elapsedMs
+      ? timer.startedAt + due - timer.elapsedMs : null;
+    return { kind, at, occurred };
+  });
 }
 export function snapshot(timer: TimerState, now: number) {
   const passed = elapsed(timer, now);

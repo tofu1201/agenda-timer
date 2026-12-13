@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { store } from './store.ts';
-import { labels, normalize, snapshot, threshold, timeString } from '../shared/timer.ts';
+import { labels, normalize, reminderSchedule, snapshot, threshold, timeString } from '../shared/timer.ts';
 import type { Config, ReminderKind } from '../shared/timer.ts';
 import { dayString } from '../shared/history.ts';
 import { exportReport } from './export.ts';
@@ -130,6 +130,8 @@ function App() {
   const [view, setView] = useState<View>(currentView);
   const [modal, setModal] = useState<'' | 'hall' | 'settings' | 'reset'>('');
   const hall = store.hall, timer = hall.timer, state = store.state, config = store.config;
+  const schedule = reminderSchedule(timer, store.now);
+  const deadline = schedule.find(item => item.kind === 'sessionEnd')!;
   const accent = state.overdue ? 'red' : state.qa || timer.status === 'finished' ? 'teal' : state.remaining <= 120_000 ? 'red' : 'orange';
   useEffect(() => {
     const changeView = () => {
@@ -180,7 +182,18 @@ function App() {
             : <>{state.active && <button className="button secondary finish-btn" onClick={() => { store.action('finish'); store.dismiss(); }} disabled={!store.canOperate}><Icon name="check"/>結束議程</button>}<button className="button secondary" onClick={() => state.active ? setModal('reset') : store.action('reset')} disabled={!store.canOperate}><Icon name="reset"/>重設</button></>}
         </div>
       </section>
-      <section className="milestones" aria-label="舉牌提醒時間"><div className="section-heading"><h2>舉牌提醒</h2><span>從按下開始起算</span></div><div className="milestone-grid">{(['fiveMinutes', 'twoMinutes', 'timeUp'] as ReminderKind[]).map((kind, i) => <article key={kind} className={`${state.next === kind ? 'next' : ''} ${timer.delivered.includes(kind) ? 'delivered' : ''}`}><div><span>0{i + 1}</span><Icon name={timer.delivered.includes(kind) ? 'check' : 'hand'} size={17}/></div><h3>{kind === 'fiveMinutes' ? '5 分鐘' : kind === 'twoMinutes' ? '2 分鐘' : '時間到'}</h3><p>第 {threshold(kind, config) / 60_000} 分鐘{timer.delivered.includes(kind) && ' · 已提醒'}</p></article>)}</div><p className="qa-note"><Icon name="coffee" size={17}/>{config.qaMinutes ? `第 ${config.totalMinutes - config.qaMinutes} 分鐘進入 Q&A · 第 ${config.totalMinutes} 分鐘提醒預定時間到` : `未預留 Q&A · 第 ${config.totalMinutes} 分鐘提醒時間到`}</p></section>
+      <section className="milestones" aria-label="舉牌提醒時間">
+        <div className="section-heading"><h2>舉牌提醒</h2><span>{timer.status === 'paused' ? '暫停中，續計後更新' : '台北時間'}</span></div>
+        <div className="milestone-grid">{schedule.slice(0, 3).map(({ kind, at, occurred }, i) => <article key={kind} className={`${state.next === kind ? 'next' : ''} ${timer.delivered.includes(kind) ? 'delivered' : ''}`}>
+          <div><span>0{i + 1}</span><Icon name={timer.delivered.includes(kind) ? 'check' : 'hand'} size={17}/></div>
+          <h3>{kind === 'fiveMinutes' ? '5 分鐘' : kind === 'twoMinutes' ? '2 分鐘' : '講者截止'}</h3>
+          {at !== null ? <time className="milestone-clock" aria-label={`${labels[kind]}提醒時刻`} dateTime={new Date(at).toISOString()} title={clocks[1].format(at)}>{clocks[0].format(at)}</time>
+            : <span className="milestone-clock empty">{occurred ? '已提醒' : timer.status === 'paused' ? '續計後更新' : timer.status === 'finished' ? '未觸發' : '開始後顯示'}</span>}
+          <p>第 {threshold(kind, config) / 60_000} 分鐘{timer.delivered.includes(kind) && ' · 已提醒'}</p>
+        </article>)}</div>
+        <p className="qa-note"><Icon name="coffee" size={17}/><span>{config.qaMinutes ? `Q&A ${config.qaMinutes} 分鐘` : '未預留 Q&A'} · {deadline.at !== null ? <>全場預定截止 <time aria-label="全場預定截止時刻" dateTime={new Date(deadline.at).toISOString()} title={clocks[1].format(deadline.at)}>{clocks[0].format(deadline.at)}</time></>
+          : timer.status === 'paused' && !deadline.occurred ? '全場截止於續計後更新' : deadline.occurred ? '已到全場預定時間' : timer.status === 'finished' ? '本場已結束' : `全場預定 ${config.totalMinutes} 分鐘`}</span></p>
+      </section>
       </>}
       {view === 'halls' && <section className="hall-board" aria-label="各廳即時狀態">
         {store.board ? <><div className="hall-grid">{store.halls.map(h => { const s = snapshot(h.timer, store.now); return <article key={h.id} className={`hall-card ${h.id === store.hallId ? 'current' : ''} ${s.overdue ? 'overdue' : ''}`}><div><strong>{h.name}</strong><span className={`hall-status ${s.overdue ? 'overdue' : !s.resting ? 'running' : ''}`}><span className="dot"/>{h.timer.status === 'idle' && h.timer.delayed ? '已延後' : s.overdue ? h.timer.status === 'paused' ? '超時暫停' : '超時中' : s.resting ? '休息中' : s.qa ? 'Q&A 中' : '計時中'}</span></div><p>{h.timer.config.title}</p><div className="hall-start"><span>實際開始時間</span><StartTime at={h.timer.sessionStartedAt}/></div><div className="hall-bottom"><span className={s.resting ? 'resting' : ''}>{s.resting ? <><Icon name="coffee" size={16}/>{h.timer.status === 'paused' ? `已暫停 · ${s.overdue ? '+' + timeString(s.overtimeMs) : timeString(s.remaining)}` : h.timer.status === 'finished' ? '本場已完成' : h.timer.delayed ? '等待開始' : '尚未開始'}</> : s.overdue ? `+${timeString(s.overtimeMs)}` : timeString(s.remaining)}</span><small>{h.id === store.hallId ? '我負責的廳' : '同步狀態'}</small></div></article>; })}</div><p className="small muted board-footnote">只會收到自己負責議程廳的提醒，其他廳的狀態會自動更新。</p></>

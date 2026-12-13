@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { initialTimer, advance, delay, finish, start, pause, elapsed, normalize, restoreSessionStartedAt, snapshot, threshold, kinds, timeString, validTimer, WEEK } from '../shared/timer.ts';
+import { initialTimer, advance, delay, finish, start, pause, elapsed, normalize, reminderSchedule, restoreSessionStartedAt, snapshot, threshold, kinds, timeString, validTimer, WEEK } from '../shared/timer.ts';
 import { buildReport, createSession, dayRange, dayString, record, recordCrossed, activeInRange } from '../shared/history.ts';
 
 test('manual start and exact default 30/33/35/40 minute boundaries', () => {
@@ -26,6 +26,104 @@ test('pausing and resuming excludes the break and preserves reminders', () => {
   const t = initialTimer(); start(t, 1000); pause(t, 901000);
   assert.equal(elapsed(t, 99999999), 900000); start(t, 9000000);
   assert.equal(advance(t, 9899999), undefined); assert.equal(advance(t, 9900000), 'fiveMinutes');
+});
+test('reminder wall times from noon match the default 12:30, 12:33, 12:35 and 12:40 schedule', () => {
+  const t = initialTimer();
+  const first = Date.parse('2026-12-13T12:00:00+08:00');
+  start(t, first);
+  assert.deepEqual(reminderSchedule(t, first), [
+    { kind: 'fiveMinutes', at: Date.parse('2026-12-13T12:30:00+08:00'), occurred: false },
+    { kind: 'twoMinutes', at: Date.parse('2026-12-13T12:33:00+08:00'), occurred: false },
+    { kind: 'timeUp', at: Date.parse('2026-12-13T12:35:00+08:00'), occurred: false },
+    { kind: 'sessionEnd', at: Date.parse('2026-12-13T12:40:00+08:00'), occurred: false },
+  ]);
+});
+test('paused reminder times are pending and resume moves future reminders by the break', () => {
+  const t = initialTimer();
+  const first = Date.parse('2026-12-13T12:00:00+08:00');
+  start(t, first);
+  pause(t, first + 10 * 60_000);
+  assert.deepEqual(reminderSchedule(t, first + 15 * 60_000), kinds.map(kind => ({ kind, at: null, occurred: false })));
+  start(t, first + 20 * 60_000);
+  assert.deepEqual(reminderSchedule(t, first + 21 * 60_000), [
+    { kind: 'fiveMinutes', at: first + 40 * 60_000, occurred: false },
+    { kind: 'twoMinutes', at: first + 43 * 60_000, occurred: false },
+    { kind: 'timeUp', at: first + 45 * 60_000, occurred: false },
+    { kind: 'sessionEnd', at: first + 50 * 60_000, occurred: false },
+  ]);
+  assert.equal(t.sessionStartedAt, first);
+});
+test('running projections preserve existing state and known times even before delivery catches up', () => {
+  const t = initialTimer();
+  const first = Date.parse('2026-12-13T12:00:00+08:00');
+  start(t, first);
+  advance(t, first + 31 * 60_000);
+  delete t.sessionStartedAt;
+  const before = structuredClone(t);
+  Object.freeze(t.config);
+  Object.freeze(t.delivered);
+  Object.freeze(t);
+  assert.deepEqual(reminderSchedule(t, first + 31 * 60_000)[0], {
+    kind: 'fiveMinutes', at: first + 30 * 60_000, occurred: true,
+  });
+  assert.deepEqual(reminderSchedule(t, first + 34 * 60_000), [
+    { kind: 'fiveMinutes', at: first + 30 * 60_000, occurred: true },
+    { kind: 'twoMinutes', at: first + 33 * 60_000, occurred: true },
+    { kind: 'timeUp', at: first + 35 * 60_000, occurred: false },
+    { kind: 'sessionEnd', at: first + 40 * 60_000, occurred: false },
+  ]);
+  assert.deepEqual(t, before);
+});
+test('reminders from previous running intervals do not acquire invented historical times', () => {
+  const t = initialTimer();
+  const first = Date.parse('2026-12-13T12:00:00+08:00');
+  start(t, first);
+  pause(t, first + 33 * 60_000);
+  assert.deepEqual(reminderSchedule(t, first + 35 * 60_000), [
+    { kind: 'fiveMinutes', at: null, occurred: true },
+    { kind: 'twoMinutes', at: null, occurred: true },
+    { kind: 'timeUp', at: null, occurred: false },
+    { kind: 'sessionEnd', at: null, occurred: false },
+  ]);
+  start(t, first + 43 * 60_000);
+  assert.deepEqual(reminderSchedule(t, first + 44 * 60_000), [
+    { kind: 'fiveMinutes', at: null, occurred: true },
+    { kind: 'twoMinutes', at: null, occurred: true },
+    { kind: 'timeUp', at: first + 45 * 60_000, occurred: false },
+    { kind: 'sessionEnd', at: first + 50 * 60_000, occurred: false },
+  ]);
+});
+test('custom Q&A and no Q&A projections follow configured reminder thresholds', () => {
+  const first = Date.parse('2026-12-13T12:00:00+08:00');
+  for (const [totalMinutes, qaMinutes, minutes] of [[60, 10, [45, 48, 50, 60]], [30, 0, [25, 28, 30, 30]]]) {
+    const t = initialTimer({ title: 'test', totalMinutes, qaMinutes });
+    start(t, first);
+    assert.deepEqual(reminderSchedule(t, first), kinds.map((kind, index) => ({
+      kind, at: first + minutes[index] * 60_000, occurred: false,
+    })));
+  }
+});
+test('idle, delayed and finished projections leave state unchanged and provide no future wall times', () => {
+  const t = initialTimer();
+  const first = Date.parse('2026-12-13T12:00:00+08:00');
+  const pending = kinds.map(kind => ({ kind, at: null, occurred: false }));
+  const idle = structuredClone(t);
+  assert.deepEqual(reminderSchedule(t, first), pending);
+  assert.deepEqual(t, idle);
+  delay(t);
+  const delayed = structuredClone(t);
+  assert.deepEqual(reminderSchedule(t, first + 60 * 60_000), pending);
+  assert.deepEqual(t, delayed);
+  start(t, first);
+  finish(t, first + 35 * 60_000);
+  const finished = structuredClone(t);
+  assert.deepEqual(reminderSchedule(t, first + 60 * 60_000), [
+    { kind: 'fiveMinutes', at: null, occurred: true },
+    { kind: 'twoMinutes', at: null, occurred: true },
+    { kind: 'timeUp', at: null, occurred: true },
+    { kind: 'sessionEnd', at: null, occurred: false },
+  ]);
+  assert.deepEqual(t, finished);
 });
 test('Q&A starts at 35 minutes with five minutes remaining', () => {
   const t = initialTimer(); start(t, 0); advance(t, 2100000);
