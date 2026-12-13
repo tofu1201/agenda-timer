@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 test('manual timing, all reminder boundaries, pause, refresh and exports', async ({ page }, info) => {
   const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
   await page.clock.install({ time: new Date('2026-12-13T10:00:00+08:00') });
-  await page.goto('./');
+  await page.goto('./?solo=1');
   await expect(page.getByRole('timer')).toHaveText('35:00');
   await expect(page.getByRole('button', { name: '開始議程', exact: true })).toBeEnabled();
   await page.screenshot({ path: info.outputPath('desktop.png'), fullPage: true });
@@ -48,7 +48,7 @@ test('manual timing, all reminder boundaries, pause, refresh and exports', async
 });
 
 test('refresh continues the running timer and preview does not start it', async ({ page }) => {
-  await page.goto('./'); await page.getByText('試看提醒', { exact: true }).click();
+  await page.goto('./?solo=1'); await page.getByText('試看提醒', { exact: true }).click();
   await page.getByRole('button', { name: '剩下 5 分鐘', exact: true }).click();
   await expect(page.getByRole('dialog')).toContainText('這是試看畫面'); await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: '開始議程', exact: true })).toBeVisible();
@@ -57,46 +57,60 @@ test('refresh continues the running timer and preview does not start it', async 
 });
 
 test('mobile has no horizontal overflow and usable controls', async ({ page }, info) => {
-  await page.setViewportSize({ width: 390, height: 844 }); await page.goto('./');
+  await page.setViewportSize({ width: 390, height: 844 }); await page.goto('./?solo=1');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await expect(page.getByRole('button', { name: '開始議程', exact: true })).toBeInViewport();
   await page.screenshot({ path: info.outputPath('mobile.png'), fullPage: true });
 });
 
-test('two people operate separate halls, see shared status and preserve shared records', async ({ browser, request }, info) => {
+test('activity entry only asks for the hall number', async ({ page }, info) => {
+  await page.goto('./');
+  await expect(page.getByRole('dialog')).toContainText('你負責哪一廳？');
+  await expect(page.getByRole('textbox', { name: '議程廳號碼' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '進入我的議程廳' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '連線多廳看板' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '建立看板' })).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath('activity-entry.png') });
+});
+
+test('two halls automatically share this activity and keep independent controls', async ({ browser, request }, info) => {
   const api = process.env.SYNC_URL || 'http://127.0.0.1:8787';
-  const result = await request.post(`${api}/api/boards`, { data: { name: '多廳測試 <safe>', hallName: 'A 廳', config: { title: 'A 的議程', totalMinutes: 40, qaMinutes: 5 } } });
-  expect(result.ok()).toBeTruthy(); const { board } = await result.json();
+  const numberA = String(100 + Math.floor(Math.random() * 700)), numberB = String(Number(numberA) + 1);
+  const nameA = `第${numberA}廳`, nameB = `第${numberB}廳`;
   const ca = await browser.newContext(), cb = await browser.newContext();
   const a = await ca.newPage(), b = await cb.newPage();
-  await Promise.all([a.goto(`./#board=${board.code}`), b.goto(`./#board=${board.code}`)]);
-  await expect(a.getByText('2 人在線')).toBeVisible();
-  await b.getByRole('button', { name: '新增議程廳' }).click();
-  await b.getByRole('textbox', { name: '你負責的議程廳' }).fill('B 廳');
-  await b.getByRole('button', { name: '新增並選擇此廳' }).click();
-  await expect(b.getByText('目前負責 · B 廳')).toBeVisible();
-  await expect(a.locator('.hall-card', { hasText: 'B 廳' })).toContainText('休息中');
+  await Promise.all([a.goto('./'), b.goto('./')]);
+  for (const [page, number] of [[a, numberA], [b, numberB]] as const) {
+    await page.getByRole('textbox', { name: '議程廳號碼' }).fill(number);
+    await page.getByRole('button', { name: '進入我的議程廳' }).click();
+  }
+  await expect(a.getByText(`目前負責 · ${nameA}`)).toBeVisible();
+  await expect(b.getByText(`目前負責 · ${nameB}`)).toBeVisible();
+  await expect(a.locator('.hall-card', { hasText: nameB })).toContainText('休息中');
   await Promise.all([a.getByRole('button', { name: '開始議程', exact: true }).click(), b.getByRole('button', { name: '開始議程', exact: true }).click()]);
-  await expect(b.locator('.hall-card', { hasText: 'A 廳' })).toContainText('計時中');
-  await expect(a.locator('.hall-card', { hasText: 'B 廳' })).toContainText('計時中');
+  await expect(a.locator('.hall-card', { hasText: nameB })).toContainText('計時中');
+  await expect(b.locator('.hall-card', { hasText: nameA })).toContainText('計時中');
   await a.getByRole('button', { name: '暫停／休息', exact: true }).click();
-  await expect(b.locator('.hall-card', { hasText: 'A 廳' })).toContainText('休息中');
+  await expect(b.locator('.hall-card', { hasText: nameA })).toContainText('休息中');
   await expect(b.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
   await a.getByRole('button', { name: '重設', exact: true }).click(); await a.getByRole('button', { name: '重設本廳' }).click();
   await expect(a.getByRole('button', { name: '開始議程', exact: true })).toBeVisible();
   await expect(b.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
-  await a.screenshot({ path: info.outputPath('shared-board.png'), fullPage: true });
-  const report = await request.get(`${api}/api/boards/${board.code}/report?day=${new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(Date.now())}`);
-  const data = await report.json(); expect(data.sessions).toHaveLength(2);
-  expect(data.sessions.find((s: any) => s.hallName === 'A 廳').status).toBe('reset');
-  expect(data.sessions.find((s: any) => s.hallName === 'B 廳').status).toBe('running');
-  await b.reload(); await expect(b.getByText('目前負責 · B 廳')).toBeVisible();
-  await expect(b.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
+  const report = await request.get(`${api}/api/event/report?day=${new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(Date.now())}`);
+  const data = await report.json();
+  expect(data.sessions.find((s: any) => s.hallName === nameA).status).toBe('reset');
+  expect(data.sessions.find((s: any) => s.hallName === nameB).status).toBe('running');
+  await b.reload(); await expect(b.getByText(`目前負責 · ${nameB}`)).toBeVisible();
   await cb.setOffline(true);
   await expect(b.getByText('正在重新連線。倒數持續顯示，恢復連線後即可操作。')).toBeVisible();
-  await a.getByRole('button', { name: '開始議程', exact: true }).click();
-  await cb.setOffline(false);
-  await expect(b.getByText('2 人在線')).toBeVisible();
-  await expect(b.locator('.hall-card', { hasText: 'A 廳' })).toContainText('計時中');
-  await ca.close(); await cb.close();
+  await a.getByRole('button', { name: '開始議程', exact: true }).click(); await cb.setOffline(false);
+  await expect(b.locator('.hall-card', { hasText: nameA })).toContainText('計時中');
+  const count = await b.locator('.hall-card').count();
+  const cc = await browser.newContext(); const c = await cc.newPage(); await c.goto('./');
+  await c.getByRole('textbox', { name: '議程廳號碼' }).fill(numberA); await c.getByRole('button', { name: '進入我的議程廳' }).click();
+  await expect(c.getByText(`目前負責 · ${nameA}`)).toBeVisible();
+  await expect(c.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
+  await expect(c.locator('.hall-card')).toHaveCount(count);
+  await a.screenshot({ path: info.outputPath('shared-activity.png'), fullPage: true });
+  await Promise.all([ca.close(), cb.close(), cc.close()]);
 });

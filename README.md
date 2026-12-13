@@ -2,17 +2,17 @@
 
 靜音議程計時與多廳即時看板。網站：https://tofu1201.github.io/agenda-timer/
 
-每個議程廳獨立開始、暫停、重設與接收提醒；同時可以看到其他廳的狀態。沒有在計時的廳顯示「休息中」。不需登入，持有看板代碼的工作人員可以一起操作。
+這是本次活動專用的共用看板。每個議程廳獨立開始、暫停、重設與接收提醒，同時可以看到其他廳的狀態。沒有在計時的廳顯示「休息中」。
 
 ## 使用方式
 
-1. 按「連線多廳看板 → 建立看板」，輸入活動名稱與第一個議程廳名稱。
-2. 點看板代碼複製連結，分享給其他廳的工作人員。
-3. 其他人開啟連結，按「新增議程廳」，建立並選擇自己負責的廳；也可直接選擇已有的廳。
-4. 各廳按自己的「開始議程」，只會收到目前負責廳的提醒。操作一廳不會改變其他廳。
-5. 從「當日報表」選擇日期，匯出所有廳的 Excel、PNG 或 HTML。
+1. 開啟網站，輸入自己負責的議程廳號碼（例如 `1`）。
+2. 按「進入我的議程廳」，再於講者開始時按「開始議程」。
+3. 其他工作人員開啟同一網址、輸入自己的廳號，即可看到同一張活動看板。
+4. 相同廳號會進入同一個計時器，不會重複建立；不同廳的開始、暫停與重設互不影響。
+5. 從「當日報表」匯出所有廳的 Excel、PNG 或 HTML。需要換廳時，按「切換議程廳」。
 
-也可不連線，以獨立模式使用；此模式的計時與紀錄保存在本機瀏覽器，不會同步到別人。
+不需要登入、活動代碼或建立房間。每個人只會收到自己選擇的議程廳提醒；其他廳的卡片供查看狀態。
 
 ### 預設時間
 
@@ -32,17 +32,16 @@
 - Excel 為標準 `.xlsx`，含各廳總覽、議程明細、操作與提醒紀錄三張工作表。
 - PNG 為各廳總覽與議程明細；HTML 含完整紀錄，可離線開啟與列印。
 - 下載的檔案由使用者自行保存，不受線上 7 天期限影響。
-- 獨立模式的過期本機紀錄會在下次開啟網站時清除。
 
 ## 部署架構與費用
 
-前端為 React + TypeScript 靜態網站，部署在公開 GitHub 儲存庫的 GitHub Pages。同步服務為 Cloudflare Workers + SQLite-backed Durable Objects，使用 WebSocket Hibernation；不需要另外租伺服器或資料庫。每個活動看板是獨立 Durable Object，各廳使用各自的計時狀態與版本號，並以伺服器時間同步。
+前端為 React + TypeScript 靜態網站，部署在公開 GitHub 儲存庫的 GitHub Pages。同步服務為 Cloudflare Workers + SQLite-backed Durable Objects，使用 WebSocket Hibernation；不需要另外租伺服器或資料庫。本次活動自動使用同一個 Durable Object，各廳使用各自的計時狀態與版本號，並以伺服器時間同步。
 
-Cloudflare Workers Free 方案支援本架構。官方免費額度包含每日 100,000 次 Durable Object 請求、13,000 GB-s 執行時間、500 萬列讀取、10 萬列寫入及總計 5 GB SQLite 資料；免費方案超額會拒絕操作，不會自動升級。請使用 **Workers Free** 方案；既有 Workers Paid 帳號有不同的超額計費規則。本程式不會申請或升級付費方案。每個看板最多 12 廳、60 個同時連線。
+Cloudflare Workers Free 方案支援本架構。官方免費額度包含每日 100,000 次 Durable Object 請求、13,000 GB-s 執行時間、500 萬列讀取、10 萬列寫入及總計 5 GB SQLite 資料；免費方案超額會拒絕操作，不會自動升級。請使用 **Workers Free** 方案；既有 Workers Paid 帳號有不同的超額計費規則。本程式不會申請或升級付費方案。支援最多 30 廳、60 個同時連線。
 
 官方價格：https://developers.cloudflare.com/durable-objects/platform/pricing/
 
-看板代碼是共享操作憑證，請只分享給工作人員。程式不記錄真實姓名、電子郵件或定位，不含追蹤或廣告。部署金鑰不會打包到前端或提交到 GitHub。
+本次活動共用網址，以廳號選擇操作對象，不另做登入驗證。程式不記錄真實姓名、電子郵件或定位，不含追蹤或廣告。部署金鑰不會打包到前端或提交到 GitHub。
 
 ## 本機開發
 
@@ -69,4 +68,6 @@ npm run worker:deploy
 gh variable set VITE_SYNC_URL --body 'https://你的同步服務.workers.dev'
 ```
 
-GitHub Repository Settings → Pages 設為 GitHub Actions；推送 `main` 後，工作流程會驗證並部署前端。第一次先部署 Worker 並設定 `VITE_SYNC_URL`。不含此變數的建置仍可使用獨立計時，但無法連線看板。
+GitHub Repository Settings → Pages 設為 GitHub Actions；推送 `main` 後，工作流程會驗證並部署前端。第一次先部署 Worker 並設定 `VITE_SYNC_URL`。正式建置需要此變數才能自動同步本次活動。
+
+開發環境的 `?solo=1` 僅供加速時鐘測試使用；正式版一律自動進入本次活動。

@@ -28,6 +28,7 @@ export class AgendaStore {
   private desktop?: Notification;
   private lastPurge = 0;
   private pendingId = '';
+  private soloTest = import.meta.env.DEV && new URLSearchParams(location.search).has('solo');
   board?: Board;
   code = '';
   hallId = 'local';
@@ -69,12 +70,11 @@ export class AgendaStore {
       const socket = this.socket; this.socket = undefined; socket?.close();
       this.connection = 'disconnected'; this.pending = false; this.emit();
     });
-    const hash = new URLSearchParams(location.hash.slice(1));
     const resumed = read<{ code?: string; hallId?: string }>(sessionStorage, 'board', {});
-    const code = hash.get('board') || resumed.code;
-    if (code) {
-      this.hallId = hash.get('hall') || resumed.hallId || '';
-      queueMicrotask(() => this.joinBoard(code).catch(e => this.message(e.message)));
+    if (API && !this.soloTest) {
+      this.hallId = resumed.code === 'event' ? resumed.hallId || '' : '';
+      this.code = 'event'; this.connection = 'connecting';
+      queueMicrotask(() => this.connect());
     }
   }
   emit() { this.version++; for (const fn of this.listeners) fn(); }
@@ -84,7 +84,7 @@ export class AgendaStore {
     return remote ? { ...remote, timer: this.engines.get(remote.id) || remote.timer } : this.local;
   }
   get state() { return snapshot(this.hall.timer, this.now); }
-  get canOperate() { return !this.pending && (!this.board || this.connection === 'connected'); }
+  get canOperate() { return !this.pending && (this.board ? this.connection === 'connected' && this.board.halls.some(h => h.id === this.hallId) : this.soloTest || !API); }
   get config() { return this.hall.timer.config; }
   get halls(): Hall[] { return this.board?.halls.map(h => ({ ...h, timer: this.engines.get(h.id) || h.timer })) || []; }
   get primaryLabel() {
@@ -192,29 +192,10 @@ export class AgendaStore {
       else this.wake = lock;
     } catch { /* unsupported/battery saving mode */ }
   }
-  async createBoard(name: string, hallName: string) {
-    const response = await fetch(`${API}/api/boards`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, hallName, config: this.config }) });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error || '建立失敗');
-    this.hallId = body.hallId;
-    await this.joinBoard(body.board.code);
-  }
-  async joinBoard(raw: string) {
-    if (!API) throw new Error('連線服務尚未設定');
-    const code = raw.toUpperCase().replace(/[\s-]/g, '');
-    if (!/^[A-Z2-9]{12}$/.test(code)) throw new Error('請輸入 12 碼看板代碼');
-    const response = await fetch(`${API}/api/boards/${code}/report?day=${dayString()}`);
-    if (!response.ok) { const data = await response.json(); throw new Error(data.error || '找不到此看板'); }
-    if (this.code && this.code !== code) {
-      const old = this.socket; this.socket = undefined; old?.close(); this.board = undefined; this.engines.clear();
-    }
-    this.code = code; this.connection = 'connecting'; this.retryCount = 0;
-    this.connect(); this.emit();
-  }
   private connect() {
     if (!this.code || this.socket?.readyState === WebSocket.OPEN || this.socket?.readyState === WebSocket.CONNECTING) return;
     clearTimeout(this.retry);
-    const ws = new WebSocket(`${API.replace(/^http/, 'ws')}/api/boards/${this.code}/connect`);
+    const ws = new WebSocket(`${API.replace(/^http/, 'ws')}${this.boardPath}/connect`);
     this.socket = ws;
     ws.onopen = () => { this.retryCount = 0; this.lastPong = Date.now(); this.clockSynced = false; this.syncClock(); };
     ws.onmessage = event => {
@@ -231,7 +212,7 @@ export class AgendaStore {
           this.engines.set(hall.id, timer);
         }
         this.board = data.board; this.peers = data.peers; this.connection = 'connected';
-        if (!data.board.halls.some(h => h.id === this.hallId)) this.hallId = data.board.halls[0].id;
+        if (!data.board.halls.some(h => h.id === this.hallId)) this.hallId = '';
         write(sessionStorage, 'board', { code: this.code, hallId: this.hallId });
         this.updateWake(); this.tick();
       } else if (data.type === 'clock') {
@@ -261,31 +242,27 @@ export class AgendaStore {
     this.commandTimeout = setTimeout(() => { this.pending = false; this.message('操作尚未確認，請檢查連線與看板狀態。'); }, 8000);
   }
   addHall(name: string) {
-    if (!this.canOperate) return;
+    if (this.pending || this.connection !== 'connected') return;
     if (!name.trim()) throw new Error('請輸入議程廳名稱');
     this.send({ type: 'addHall', id: crypto.randomUUID(), name, config: defaults });
   }
+  selectNumber(raw: string) {
+    const number = raw.normalize('NFKC').trim();
+    if (!/^\d{1,3}$/.test(number) || Number(number) < 1) throw new Error('請輸入 1 到 999 的議程廳號碼');
+    const name = `第${Number(number)}廳`;
+    const hall = this.board?.halls.find(h => h.name === name);
+    if (hall) this.selectHall(hall.id); else this.addHall(name);
+  }
+  private get boardPath() { return '/api/event'; }
   selectHall(id: string) {
     if (!this.board?.halls.some(h => h.id === id)) return;
     this.hallId = id; this.popup = undefined;
     const timer = this.engines.get(id); if (timer) advance(timer, this.now);
     write(sessionStorage, 'board', { code: this.code, hallId: id }); this.updateWake(); this.emit();
   }
-  leaveBoard() {
-    this.code = ''; this.board = undefined; this.connection = 'solo'; this.hallId = 'local'; this.popup = undefined;
-    clearTimeout(this.retry); this.socket?.close(); this.socket = undefined; this.engines.clear(); this.pending = false;
-    write(sessionStorage, 'board', {});
-    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
-    this.updateWake(); this.tick();
-  }
-  async copyInvite() {
-    const url = new URL(location.href); url.hash = new URLSearchParams({ board: this.code }).toString();
-    try { await navigator.clipboard.writeText(url.href); this.message('看板連結已複製，分享給其他廳的工作人員即可。'); }
-    catch { this.message(`看板代碼：${this.code}`); }
-  }
   async report(day: string): Promise<DailyReport> {
     if (this.board) {
-      const response = await fetch(`${API}/api/boards/${this.code}/report?day=${encodeURIComponent(day)}`);
+      const response = await fetch(`${API}${this.boardPath}/report?day=${encodeURIComponent(day)}`);
       const result = await response.json(); if (!response.ok) throw new Error(result.error || '無法取得紀錄'); return result;
     }
     return buildReport({ name: '我的議程紀錄', halls: [this.local] }, this.sessions, day, Date.now());

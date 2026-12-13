@@ -28,21 +28,14 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/health') return cors(json({ ok: true, retentionDays: 7, service: 'agenda-timer-sync' }));
     try {
-      if (url.pathname === '/api/boards' && request.method === 'POST') {
-        const raw = await request.text();
-        if (raw.length > 4096) return cors(json({ error: '資料過大' }, 413));
-        const body = JSON.parse(raw);
-        const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-        const code = Array.from(crypto.getRandomValues(new Uint8Array(12)), n => alphabet[n % 32]).join('');
-        const stub = env.BOARDS.getByName(code);
-        return cors(await stub.fetch(new Request('https://board/create', { method: 'POST', body: JSON.stringify({
-          code, name: name(body.name, '議程同步看板'), hallName: name(body.hallName, 'A 廳'), config: normalize(body.config ?? defaults),
-        }) })));
+      const activity = url.pathname.match(/^\/api\/event\/(connect|report)$/);
+      if (activity) {
+        const forwarded = new Request(`https://board/${activity[1]}${url.search}`, request);
+        forwarded.headers.set('X-Activity-Board', 'yes');
+        const response = await env.BOARDS.getByName('dedicated-activity-v1').fetch(forwarded);
+        return activity[1] === 'connect' && response.status === 101 ? response : cors(response);
       }
-      const match = url.pathname.match(/^\/api\/boards\/([A-Z2-9]{12})\/(connect|report)$/);
-      if (!match) return cors(json({ error: '找不到此網址' }, 404));
-      const response = await env.BOARDS.getByName(match[1]).fetch(new Request(`https://board/${match[2]}${url.search}`, request));
-      return match[2] === 'connect' && response.status === 101 ? response : cors(response);
+      return cors(json({ error: '找不到此網址' }, 404));
     } catch (error) {
       console.error('Board request failed:', error instanceof Error ? error.message : 'unknown');
       return cors(json({ error: '無法處理此請求，請稍後重試' }, 400));
@@ -69,16 +62,11 @@ export class AgendaBoard extends DurableObject<Env> {
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
-    if (path === '/create' && request.method === 'POST') {
-      if (this.board) return json({ error: '此看板已存在' }, 409);
-      const data = await request.json() as { code: string; name: string; hallName: string; config: typeof defaults };
-      const hall: Hall = { id: crypto.randomUUID(), name: data.hallName, revision: 0, timer: initialTimer(data.config) };
-      this.board = { code: data.code, name: data.name, halls: [hall], createdAt: Date.now(), lastActivity: Date.now() };
-      this.save();
-      await this.schedule();
-      return json({ board: this.board, hallId: hall.id }, 201);
-    }
     await this.maintain();
+    if (!this.board && request.headers.get('X-Activity-Board') === 'yes') {
+      this.board = { code: 'event', name: '本次活動', halls: [], createdAt: Date.now(), lastActivity: Date.now() };
+      this.save(); await this.schedule();
+    }
     if (!this.board) return json({ error: '看板不存在或已超過 7 天未使用，請重新建立' }, 404);
     if (path === '/connect') {
       if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return json({ error: '需要 WebSocket 連線' }, 426);
@@ -110,9 +98,10 @@ export class AgendaBoard extends DurableObject<Env> {
     const requestId = 'id' in data && typeof data.id === 'string' ? data.id.slice(0, 80) : '';
     try {
       if (data.type === 'addHall') {
-        if (this.board.halls.length >= 12) throw new Error('每個看板最多 12 個議程廳');
         const hallName = name(data.name, '新議程廳');
-        if (this.board.halls.some(h => h.name.normalize('NFKC').toLowerCase() === hallName.normalize('NFKC').toLowerCase())) throw new Error('此廳名已存在，請從看板選擇該廳');
+        const existing = this.board.halls.find(h => h.name.normalize('NFKC').toLowerCase() === hallName.normalize('NFKC').toLowerCase());
+        if (existing) { this.send(socket, { type: 'ack', id: requestId, hallId: existing.id }); this.sendState(socket); return; }
+        if (this.board.halls.length >= 30) throw new Error('活動看板最多支援 30 個議程廳');
         const hall: Hall = { id: crypto.randomUUID(), name: hallName, revision: 0, timer: initialTimer(normalize(data.config)) };
         this.board.halls.push(hall);
         this.send(socket, { type: 'ack', id: requestId, hallId: hall.id });
