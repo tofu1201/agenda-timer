@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agenda-timer-sync",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "limits": { "cpu_ms": 10 },
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "BOARDS", "class_name": "AgendaBoard" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AgendaBoard"] }]
+}

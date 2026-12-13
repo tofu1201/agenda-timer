@@ -1,0 +1,72 @@
+# 舉牌時刻
+
+靜音議程計時與多廳即時看板。網站：https://tofu1201.github.io/agenda-timer/
+
+每個議程廳獨立開始、暫停、重設與接收提醒；同時可以看到其他廳的狀態。沒有在計時的廳顯示「休息中」。不需登入，持有看板代碼的工作人員可以一起操作。
+
+## 使用方式
+
+1. 按「連線多廳看板 → 建立看板」，輸入活動名稱與第一個議程廳名稱。
+2. 點看板代碼複製連結，分享給其他廳的工作人員。
+3. 其他人開啟連結，按「新增議程廳」，建立並選擇自己負責的廳；也可直接選擇已有的廳。
+4. 各廳按自己的「開始議程」，只會收到目前負責廳的提醒。操作一廳不會改變其他廳。
+5. 從「當日報表」選擇日期，匯出所有廳的 Excel、PNG 或 HTML。
+
+也可不連線，以獨立模式使用；此模式的計時與紀錄保存在本機瀏覽器，不會同步到別人。
+
+### 預設時間
+
+| 按開始後 | 提醒 |
+| --- | --- |
+| 30 分鐘 | 剩下 5 分鐘 |
+| 33 分鐘 | 剩下 2 分鐘 |
+| 35 分鐘 | 時間到，進入 5 分鐘 Q&A |
+| 40 分鐘 | 議程結束 |
+
+總長與 Q&A 可調整。提醒為本頁中央視窗，全程不播放聲音；可選擇啟用瀏覽器支援的靜音桌面通知。瀏覽器無法強制把背景分頁或其他 App 切回最上層，因此使用時應保持頁面開啟，並在需要時允許靜音通知。螢幕休眠、網路中斷或瀏覽器節流可能延後顯示提醒；回到頁面後會以實際經過時間校正，只顯示最新提醒。
+
+### 報表與保存期限
+
+- 線上只保存最近 7 天紀錄，Durable Object alarm 會自動清除到期紀錄；看板連續 7 天沒有操作也會清除。
+- 報表以台北時間（Asia/Taipei）分日；跨午夜的議程按各日實際計時區段計算，暫停時間不計入。
+- Excel 為標準 `.xlsx`，含各廳總覽、議程明細、操作與提醒紀錄三張工作表。
+- PNG 為各廳總覽與議程明細；HTML 含完整紀錄，可離線開啟與列印。
+- 下載的檔案由使用者自行保存，不受線上 7 天期限影響。
+- 獨立模式的過期本機紀錄會在下次開啟網站時清除。
+
+## 部署架構與費用
+
+前端為 React + TypeScript 靜態網站，部署在公開 GitHub 儲存庫的 GitHub Pages。同步服務為 Cloudflare Workers + SQLite-backed Durable Objects，使用 WebSocket Hibernation；不需要另外租伺服器或資料庫。每個活動看板是獨立 Durable Object，各廳使用各自的計時狀態與版本號，並以伺服器時間同步。
+
+Cloudflare Workers Free 方案支援本架構。官方免費額度包含每日 100,000 次 Durable Object 請求、13,000 GB-s 執行時間、500 萬列讀取、10 萬列寫入及總計 5 GB SQLite 資料；免費方案超額會拒絕操作，不會自動升級。請使用 **Workers Free** 方案；既有 Workers Paid 帳號有不同的超額計費規則。本程式不會申請或升級付費方案。每個看板最多 12 廳、60 個同時連線。
+
+官方價格：https://developers.cloudflare.com/durable-objects/platform/pricing/
+
+看板代碼是共享操作憑證，請只分享給工作人員。程式不記錄真實姓名、電子郵件或定位，不含追蹤或廣告。部署金鑰不會打包到前端或提交到 GitHub。
+
+## 本機開發
+
+需求：Node.js 24+。
+
+```sh
+npm ci
+npm run worker:dev   # 終端機 1：http://127.0.0.1:8787
+npm run dev          # 終端機 2：http://127.0.0.1:5173
+```
+
+```sh
+npm test
+npm run check:worker
+npm run test:e2e     # 本機 Mac 使用已安裝的 Google Chrome
+npm run build
+```
+
+### 正式部署
+
+```sh
+npx wrangler login
+npm run worker:deploy
+gh variable set VITE_SYNC_URL --body 'https://你的同步服務.workers.dev'
+```
+
+GitHub Repository Settings → Pages 設為 GitHub Actions；推送 `main` 後，工作流程會驗證並部署前端。第一次先部署 Worker 並設定 `VITE_SYNC_URL`。不含此變數的建置仍可使用獨立計時，但無法連線看板。
