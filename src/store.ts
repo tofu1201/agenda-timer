@@ -44,7 +44,7 @@ export class AgendaStore {
   getVersion = () => this.version;
 
   constructor() {
-    const saved: unknown = read(sessionStorage, 'timer', null);
+    const saved: unknown = this.soloTest || !API ? read(sessionStorage, 'timer', null) : null;
     this.local = { id: 'local', name: '我的議程廳', revision: 0,
       timer: validTimer(saved) ? { ...saved, config: normalize(saved.config) } : initialTimer(normalize(read(localStorage, 'config', defaults))) };
     const history: unknown = read(localStorage, 'history', []);
