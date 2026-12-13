@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { advance, defaults, initialTimer, normalize, pause, start, threshold, WEEK } from '../shared/timer.ts';
+import { advance, defaults, initialTimer, normalize, pause, restoreSessionStartedAt, start, threshold, WEEK } from '../shared/timer.ts';
 import { buildReport, createSession, record, recordCrossed } from '../shared/history.ts';
 import type { Board, ClientMessage, Hall, ServerMessage, Session } from '../shared/types.ts';
 
@@ -55,7 +55,17 @@ export class AgendaBoard extends DurableObject<Env> {
       this.sql.exec('CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, data TEXT NOT NULL)');
       this.sql.exec('CREATE INDEX IF NOT EXISTS sessions_started ON sessions(started_at)');
       const saved = this.sql.exec<{ data: string }>('SELECT data FROM board WHERE id = 1').toArray()[0];
-      if (saved) this.board = JSON.parse(saved.data);
+      if (saved) {
+        const board: Board = JSON.parse(saved.data);
+        this.board = board;
+        let migrated = false;
+        for (const hall of board.halls) {
+          if (hall.timer.sessionStartedAt !== undefined) continue;
+          const session = this.getSession(hall.timer.generation);
+          if (restoreSessionStartedAt(hall.timer, session?.startedAt, board.lastActivity)) migrated = true;
+        }
+        if (migrated) this.save();
+      }
     });
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }

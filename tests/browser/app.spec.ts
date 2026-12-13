@@ -1,15 +1,43 @@
 import { test, expect } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { unzipSync, strFromU8 } from 'fflate';
 import fs from 'node:fs/promises';
+import type { DailyReport } from '../../shared/types.ts';
 
-test('manual timing, all reminder boundaries, pause, refresh and exports', async ({ page }, info) => {
+async function navigate(page: Page, name: '本廳計時' | '各廳狀態' | '當日報表') {
+  await page.getByRole('navigation', { name: '主要導覽' }).getByRole('link', { name, exact: true }).click();
+}
+
+async function enterHall(page: Page, number: string) {
+  const dialog = page.getByRole('dialog', { name: '選擇議程廳', exact: true });
+  await expect(dialog).toBeVisible();
+  const existing = dialog.getByRole('button', { name: `第${Number(number)}廳`, exact: true });
+  if (await existing.count()) await existing.click();
+  else {
+    await dialog.getByRole('button', { name: /^建立議程廳/ }).click();
+    await dialog.getByRole('textbox', { name: '議程廳號碼' }).fill(number);
+    await dialog.getByRole('button', { name: '建立並進入', exact: true }).click();
+  }
+  await expect(dialog).not.toBeVisible();
+}
+
+function taipeiTime(at: string, seconds = true) {
+  return new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}), hour12: false }).format(new Date(at));
+}
+
+test('manual timing, all reminder boundaries, pause and exports', async ({ page }, info) => {
   const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
-  await page.clock.install({ time: new Date('2026-12-13T10:00:00+08:00') });
+  await page.clock.install({ time: new Date('2026-12-13T09:59:59+08:00') });
+  await page.clock.pauseAt(new Date('2026-12-13T10:00:00+08:00'));
   await page.goto('./?solo=1');
   await expect(page.getByRole('timer')).toHaveText('35:00');
+  await expect(page.locator('.session-start')).toContainText('尚未開始');
   await expect(page.getByRole('button', { name: '開始議程', exact: true })).toBeEnabled();
   await page.screenshot({ path: info.outputPath('desktop.png'), fullPage: true });
   await page.getByRole('button', { name: '開始議程', exact: true }).click();
+  const started = page.locator('.session-start time');
+  await expect(started).toHaveText('10:00:00');
+  await expect(started).toHaveAttribute('datetime', '2026-12-13T02:00:00.000Z');
   await page.clock.fastForward(1800000);
   await expect(page.getByRole('dialog')).toContainText('剩下 5 分鐘');
   await page.getByRole('button', { name: '已舉牌，繼續計時' }).click();
@@ -19,7 +47,9 @@ test('manual timing, all reminder boundaries, pause, refresh and exports', async
   await page.getByRole('button', { name: '暫停／休息', exact: true }).click();
   const paused = await page.getByRole('timer').innerText();
   await page.clock.fastForward(600000); await expect(page.getByRole('timer')).toHaveText(paused);
+  await expect(started).toHaveText('10:00:00');
   await page.getByRole('button', { name: '繼續計時', exact: true }).click();
+  await expect(started).toHaveAttribute('datetime', '2026-12-13T02:00:00.000Z');
   await page.clock.fastForward(120000);
   await expect(page.getByRole('dialog')).toContainText('時間到');
   await expect(page.getByRole('timer')).toHaveText('05:00');
@@ -30,7 +60,10 @@ test('manual timing, all reminder boundaries, pause, refresh and exports', async
   await page.keyboard.press('Escape');
   await page.clock.fastForward(300000); await expect(page.getByRole('dialog')).toContainText('議程結束');
   await page.getByRole('button', { name: '知道了', exact: true }).click();
-  await page.getByRole('button', { name: '當日報表' }).click();
+  await expect(started).toHaveText('10:00:00');
+  await navigate(page, '當日報表');
+  await expect(page).toHaveURL(/#reports$/);
+  await expect(page.getByRole('timer')).toHaveCount(0);
   for (const format of ['Excel', 'PNG 圖片', 'HTML 網頁']) {
     await page.getByText(format, { exact: true }).click();
     const downloadPromise = page.waitForEvent('download');
@@ -47,72 +80,150 @@ test('manual timing, all reminder boundaries, pause, refresh and exports', async
   expect(errors).toEqual([]);
 });
 
-test('refresh continues the running timer and preview does not start it', async ({ page }) => {
-  await page.goto('./?solo=1'); await page.getByText('試看提醒', { exact: true }).click();
+test('settings use a modal, preview does not start timing, and refresh preserves the start time', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-13T10:00:00+08:00'));
+  await page.goto('./?solo=1');
+  await expect(page.getByRole('textbox', { name: '議程名稱' })).toHaveCount(0);
+  await page.getByRole('button', { name: '本廳設定', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: '本廳設定', exact: true });
+  await expect(settings).toBeVisible();
+  await settings.getByRole('textbox', { name: '議程名稱' }).fill('刷新後保留的議程');
+  await settings.getByRole('button', { name: '完成', exact: true }).click();
+  await expect(settings).not.toBeVisible();
+  await expect(page.getByRole('heading', { name: '刷新後保留的議程', exact: true })).toBeVisible();
+  await page.getByText('試看提醒', { exact: true }).click();
   await page.getByRole('button', { name: '剩下 5 分鐘', exact: true }).click();
   await expect(page.getByRole('dialog')).toContainText('這是試看畫面'); await page.keyboard.press('Escape');
+  await expect(page.locator('.session-start')).toContainText('尚未開始');
   await expect(page.getByRole('button', { name: '開始議程', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '開始議程', exact: true }).click();
+  await expect(page.locator('.session-start time')).toHaveText('10:00:00');
   await page.reload(); await expect(page.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
+  await expect(page.locator('.session-start time')).toHaveAttribute('datetime', '2026-12-13T02:00:00.000Z');
+  await page.getByRole('button', { name: '本廳設定', exact: true }).click();
+  await expect(settings.getByRole('textbox', { name: '議程名稱' })).toBeDisabled();
+  await settings.getByRole('button', { name: '完成', exact: true }).click();
 });
 
-test('mobile has no horizontal overflow and usable controls', async ({ page }, info) => {
+test('three pages navigate on mobile without horizontal overflow', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 }); await page.goto('./?solo=1');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await expect(page.getByRole('button', { name: '開始議程', exact: true })).toBeInViewport();
   await page.screenshot({ path: info.outputPath('mobile.png'), fullPage: true });
+  const nav = page.getByRole('navigation', { name: '主要導覽' });
+  await expect(nav.getByRole('link')).toHaveCount(3);
+  await navigate(page, '各廳狀態');
+  await expect(page).toHaveURL(/#halls$/);
+  await expect(page.getByRole('timer')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '各廳狀態', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await navigate(page, '當日報表');
+  await expect(page).toHaveURL(/#reports$/);
+  await page.getByRole('button', { name: '下載報表' }).scrollIntoViewIfNeeded();
+  await expect(page.getByRole('button', { name: '下載報表' })).toBeInViewport();
+  await expect(page.locator('.hall-board')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.reload();
+  await expect(page.getByRole('button', { name: '下載報表' })).toBeVisible();
+  await navigate(page, '本廳計時');
+  await expect(page).toHaveURL(/#timer$/);
+  await expect(page.getByRole('timer')).toHaveText('35:00');
+  await expect(page.getByRole('button', { name: '下載報表' })).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL(/#reports$/);
+  await expect(page.getByRole('button', { name: '下載報表' })).toBeVisible();
 });
 
-test('activity entry only asks for the hall number', async ({ page }, info) => {
+test('activity entry shows hall cards before opening the create form', async ({ page }, info) => {
   await page.goto('./');
-  await expect(page.getByRole('dialog')).toContainText('你負責哪一廳？');
-  await expect(page.getByRole('textbox', { name: '議程廳號碼' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '進入我的議程廳' })).toBeEnabled();
+  const dialog = page.getByRole('dialog', { name: '選擇議程廳', exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('textbox', { name: '議程廳號碼' })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: /^建立議程廳/ })).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  await page.screenshot({ path: info.outputPath('activity-entry.png') });
+  await dialog.getByRole('button', { name: /^建立議程廳/ }).click();
+  await expect(dialog.getByRole('textbox', { name: '議程廳號碼' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '建立並進入', exact: true })).toBeEnabled();
   await expect(page.getByRole('button', { name: '連線多廳看板' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '建立看板' })).toHaveCount(0);
-  await page.screenshot({ path: info.outputPath('activity-entry.png') });
 });
 
-test('two halls automatically share this activity and keep independent controls', async ({ browser, request }, info) => {
+test('two halls share activity status while controls and original start times remain independent', async ({ browser, request }, info) => {
   const api = process.env.SYNC_URL || 'http://127.0.0.1:8787';
   const numberA = String(100 + Math.floor(Math.random() * 700)), numberB = String(Number(numberA) + 1);
   const nameA = `第${numberA}廳`, nameB = `第${numberB}廳`;
-  const ca = await browser.newContext(), cb = await browser.newContext();
+  const ca = await browser.newContext(), cb = await browser.newContext(), cc = await browser.newContext();
   const a = await ca.newPage(), b = await cb.newPage();
-  await Promise.all([a.goto('./'), b.goto('./')]);
-  for (const [page, number] of [[a, numberA], [b, numberB]] as const) {
-    await page.getByRole('textbox', { name: '議程廳號碼' }).fill(number);
-    await page.getByRole('button', { name: '進入我的議程廳' }).click();
+  try {
+    await Promise.all([a.goto('./'), b.goto('./')]);
+    await enterHall(a, numberA); await enterHall(b, numberB);
+    await expect(a.getByRole('region', { name: `${nameA}計時器`, exact: true })).toBeVisible();
+    await expect(b.getByRole('region', { name: `${nameB}計時器`, exact: true })).toBeVisible();
+    await expect(a.locator('.session-start')).toContainText('尚未開始');
+    await navigate(a, '各廳狀態');
+    await expect(a.locator('.hall-card', { hasText: nameB })).toContainText('休息中');
+    await expect(a.locator('.hall-card', { hasText: nameB }).locator('.hall-start')).toContainText('尚未開始');
+    await navigate(a, '本廳計時');
+    await Promise.all([a.getByRole('button', { name: '開始議程', exact: true }).click(), b.getByRole('button', { name: '開始議程', exact: true }).click()]);
+    const startedA = a.locator('.session-start time'), startedB = b.locator('.session-start time');
+    await expect(startedA).toHaveAttribute('datetime', /T.*Z$/);
+    await expect(startedB).toHaveAttribute('datetime', /T.*Z$/);
+    const atA = (await startedA.getAttribute('datetime'))!, atB = (await startedB.getAttribute('datetime'))!;
+    await expect(startedA).toHaveText(taipeiTime(atA));
+    await expect(startedB).toHaveText(taipeiTime(atB));
+    await navigate(a, '各廳狀態'); await navigate(b, '各廳狀態');
+    await expect(a.locator('.hall-card', { hasText: nameB })).toContainText('計時中');
+    await expect(b.locator('.hall-card', { hasText: nameA })).toContainText('計時中');
+    await expect(b.locator('.hall-card', { hasText: nameA }).locator('.hall-start time')).toHaveText(taipeiTime(atA, false));
+    await expect(a.locator('.hall-card', { hasText: nameB }).locator('.hall-start time')).toHaveText(taipeiTime(atB, false));
+    await navigate(a, '本廳計時');
+    await a.getByRole('button', { name: '暫停／休息', exact: true }).click();
+    await expect(b.locator('.hall-card', { hasText: nameA })).toContainText('休息中');
+    await expect(startedA).toHaveAttribute('datetime', atA);
+    await a.getByRole('button', { name: '繼續計時', exact: true }).click();
+    await expect(a.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
+    await expect(startedA).toHaveAttribute('datetime', atA);
+    await navigate(b, '本廳計時');
+    await expect(b.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
+    await a.getByRole('button', { name: '重設', exact: true }).click(); await a.getByRole('button', { name: '重設本廳' }).click();
+    await expect(a.getByRole('button', { name: '開始議程', exact: true })).toBeVisible();
+    await expect(a.locator('.session-start')).toContainText('尚未開始');
+    await expect(b.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(Date.now());
+    const report = await request.get(`${api}/api/event/report?day=${day}`);
+    expect(report.ok()).toBe(true);
+    const data = await report.json() as DailyReport;
+    expect(data.sessions.find(s => s.hallName === nameA)?.status).toBe('reset');
+    expect(data.sessions.find(s => s.hallName === nameB)?.status).toBe('running');
+    await b.reload(); await expect(b.getByRole('region', { name: `${nameB}計時器`, exact: true })).toBeVisible();
+    await expect(startedB).toHaveAttribute('datetime', atB);
+    await cb.setOffline(true);
+    await expect(b.getByText('正在重新連線。倒數持續顯示，恢復連線後即可操作。')).toBeVisible();
+    await navigate(b, '各廳狀態');
+    await a.getByRole('button', { name: '開始議程', exact: true }).click(); await cb.setOffline(false);
+    await expect(b.locator('.hall-card', { hasText: nameA })).toContainText('計時中');
+    const count = await b.locator('.hall-card').count();
+    const c = await cc.newPage(); await c.goto('./');
+    const selection = c.getByRole('dialog', { name: '選擇議程廳', exact: true });
+    await expect(selection.getByRole('textbox', { name: '議程廳號碼' })).toHaveCount(0);
+    await selection.getByRole('button', { name: nameA, exact: true }).click();
+    await expect(c.getByRole('region', { name: `${nameA}計時器`, exact: true })).toBeVisible();
+    await expect(c.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
+    await expect(c.locator('.session-start time')).toHaveAttribute('datetime', (await startedA.getAttribute('datetime'))!);
+    await navigate(c, '各廳狀態');
+    await expect(c.locator('.hall-card')).toHaveCount(count);
+    await c.getByRole('button', { name: '切換議程廳', exact: true }).click();
+    await expect(selection.getByRole('textbox', { name: '議程廳號碼' })).toHaveCount(0);
+    await selection.getByRole('button', { name: nameB, exact: true }).click();
+    await navigate(c, '本廳計時');
+    await expect(c.getByRole('region', { name: `${nameB}計時器`, exact: true })).toBeVisible();
+    await expect(c.locator('.session-start time')).toHaveAttribute('datetime', atB);
+    await b.screenshot({ path: info.outputPath('shared-activity.png'), fullPage: true });
+  } finally {
+    await Promise.all([ca.close(), cb.close(), cc.close()]);
   }
-  await expect(a.getByText(`目前負責 · ${nameA}`)).toBeVisible();
-  await expect(b.getByText(`目前負責 · ${nameB}`)).toBeVisible();
-  await expect(a.locator('.hall-card', { hasText: nameB })).toContainText('休息中');
-  await Promise.all([a.getByRole('button', { name: '開始議程', exact: true }).click(), b.getByRole('button', { name: '開始議程', exact: true }).click()]);
-  await expect(a.locator('.hall-card', { hasText: nameB })).toContainText('計時中');
-  await expect(b.locator('.hall-card', { hasText: nameA })).toContainText('計時中');
-  await a.getByRole('button', { name: '暫停／休息', exact: true }).click();
-  await expect(b.locator('.hall-card', { hasText: nameA })).toContainText('休息中');
-  await expect(b.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
-  await a.getByRole('button', { name: '重設', exact: true }).click(); await a.getByRole('button', { name: '重設本廳' }).click();
-  await expect(a.getByRole('button', { name: '開始議程', exact: true })).toBeVisible();
-  await expect(b.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
-  const report = await request.get(`${api}/api/event/report?day=${new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(Date.now())}`);
-  const data = await report.json();
-  expect(data.sessions.find((s: any) => s.hallName === nameA).status).toBe('reset');
-  expect(data.sessions.find((s: any) => s.hallName === nameB).status).toBe('running');
-  await b.reload(); await expect(b.getByText(`目前負責 · ${nameB}`)).toBeVisible();
-  await cb.setOffline(true);
-  await expect(b.getByText('正在重新連線。倒數持續顯示，恢復連線後即可操作。')).toBeVisible();
-  await a.getByRole('button', { name: '開始議程', exact: true }).click(); await cb.setOffline(false);
-  await expect(b.locator('.hall-card', { hasText: nameA })).toContainText('計時中');
-  const count = await b.locator('.hall-card').count();
-  const cc = await browser.newContext(); const c = await cc.newPage(); await c.goto('./');
-  await c.getByRole('textbox', { name: '議程廳號碼' }).fill(numberA); await c.getByRole('button', { name: '進入我的議程廳' }).click();
-  await expect(c.getByText(`目前負責 · ${nameA}`)).toBeVisible();
-  await expect(c.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
-  await expect(c.locator('.hall-card')).toHaveCount(count);
-  await a.screenshot({ path: info.outputPath('shared-activity.png'), fullPage: true });
-  await Promise.all([ca.close(), cb.close(), cc.close()]);
 });
 
 for (const qaMinutes of [0, 5]) {
@@ -130,6 +241,7 @@ for (const qaMinutes of [0, 5]) {
           id: 'hall-one', name: '第1廳', revision: finished ? 1 : 0,
           timer: { config: { title: '測試議程', totalMinutes, qaMinutes }, status: finished ? 'finished' : 'running',
             elapsedMs: finished ? totalMs : 0, startedAt: finished ? null : now - totalMs + 100,
+            sessionStartedAt: now - totalMs + 100,
             generation: 'final-reminder', delivered: finished ? ['fiveMinutes', 'twoMinutes', 'timeUp', 'sessionEnd'] : before },
         }] },
       }));
@@ -142,10 +254,13 @@ for (const qaMinutes of [0, 5]) {
       send(false);
     });
     await page.goto('./');
-    await page.getByRole('textbox', { name: '議程廳號碼' }).fill('1');
-    await page.getByRole('button', { name: '進入我的議程廳' }).click();
+    await enterHall(page, '1');
     await expect(page.getByRole('button', { name: '暫停／休息', exact: true })).toBeVisible();
+    await expect(page.locator('.reminder')).toHaveCount(0);
     finish!();
     await expect(page.locator('.reminder h3')).toHaveText(qaMinutes === 0 ? '時間到' : '議程結束');
+    await page.getByRole('button', { name: '知道了', exact: true }).click();
+    finish!();
+    await expect(page.locator('.reminder')).toHaveCount(0);
   });
 }

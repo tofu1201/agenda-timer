@@ -26,23 +26,34 @@ export function timeString(ms: number): string {
 }
 export interface TimerState {
   config: Config; status: Status; elapsedMs: number; startedAt: number | null;
+  sessionStartedAt: number | null;
   generation: string; delivered: ReminderKind[];
 }
 export function initialTimer(config: Config = defaults): TimerState {
-  return { config: normalize(config), status: 'idle', elapsedMs: 0, startedAt: null,
+  return { config: normalize(config), status: 'idle', elapsedMs: 0, startedAt: null, sessionStartedAt: null,
     generation: crypto.randomUUID(), delivered: [] };
+}
+export function restoreSessionStartedAt(timer: TimerState, recordedStartedAt?: number, fallbackTime = Date.now()): boolean {
+  if (timer.sessionStartedAt !== undefined) return false;
+  timer.sessionStartedAt = timer.status === 'idle' ? null
+    : Number.isFinite(recordedStartedAt) ? recordedStartedAt!
+    : (timer.startedAt ?? fallbackTime) - timer.elapsedMs;
+  return true;
 }
 export function validTimer(input: unknown): input is TimerState {
   if (!input || typeof input !== 'object') return false;
   const t = input as TimerState;
-  return ['idle', 'running', 'paused', 'finished'].includes(t.status)
+  const valid = ['idle', 'running', 'paused', 'finished'].includes(t.status)
     && typeof t.generation === 'string' && t.generation.length < 100
     && t.config != null && typeof t.config.title === 'string'
     && Number.isFinite(t.config.totalMinutes) && Number.isFinite(t.config.qaMinutes)
     && Number.isFinite(t.elapsedMs) && t.elapsedMs >= 0
     && (t.startedAt === null || Number.isFinite(t.startedAt))
+    && (t.sessionStartedAt === undefined || t.sessionStartedAt === null || Number.isFinite(t.sessionStartedAt))
     && (t.status !== 'running' || typeof t.startedAt === 'number')
     && Array.isArray(t.delivered) && t.delivered.every(k => kinds.includes(k));
+  if (valid) restoreSessionStartedAt(t);
+  return valid;
 }
 export function elapsed(timer: TimerState, now: number): number {
   return Math.min(timer.config.totalMinutes * 60_000,
@@ -72,6 +83,7 @@ export function advance(timer: TimerState, now: number): ReminderKind | undefine
 }
 export function start(timer: TimerState, now: number) {
   if (timer.status !== 'idle' && timer.status !== 'paused') return;
+  if (timer.status === 'idle') timer.sessionStartedAt = now;
   timer.startedAt = now; timer.status = 'running';
 }
 export function pause(timer: TimerState, now: number) {

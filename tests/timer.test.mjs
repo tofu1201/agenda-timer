@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { initialTimer, advance, start, pause, elapsed, normalize, snapshot, threshold, kinds, timeString, validTimer, WEEK } from '../shared/timer.ts';
+import { initialTimer, advance, start, pause, elapsed, normalize, restoreSessionStartedAt, snapshot, threshold, kinds, timeString, validTimer, WEEK } from '../shared/timer.ts';
 import { buildReport, createSession, dayRange, dayString, record, recordCrossed, activeInRange } from '../shared/history.ts';
 
 test('manual start and exact default 30/33/35/40 minute boundaries', () => {
@@ -46,6 +46,65 @@ test('duplicate start and persisted state keep the same anchor', () => {
   const t = initialTimer(); start(t, 100); start(t, 200); assert.equal(elapsed(t, 1100), 1000);
   const restored = JSON.parse(JSON.stringify(t)); assert.equal(validTimer(restored), true); assert.equal(elapsed(restored, 2100), 2000);
   assert.equal(validTimer({ ...t, startedAt: null }), false); assert.equal(validTimer({ ...t, delivered: ['bad'] }), false);
+});
+test('the first start time survives pause, resume, persistence and completion', () => {
+  const t = initialTimer();
+  assert.equal(t.sessionStartedAt, null);
+  const first = Date.parse('2026-12-13T12:00:00+08:00');
+  start(t, first);
+  assert.equal(t.sessionStartedAt, first);
+  pause(t, first + 60_000);
+  assert.equal(t.sessionStartedAt, first);
+  start(t, first + 300_000);
+  start(t, first + 301_000);
+  assert.equal(t.startedAt, first + 300_000);
+  assert.equal(t.sessionStartedAt, first);
+  const restored = JSON.parse(JSON.stringify(t));
+  assert.equal(validTimer(restored), true);
+  assert.equal(restored.sessionStartedAt, first);
+  advance(restored, first + 240_000 + 40 * 60_000);
+  assert.equal(restored.status, 'finished');
+  assert.equal(restored.startedAt, null);
+  assert.equal(restored.sessionStartedAt, first);
+  const next = initialTimer(restored.config);
+  assert.equal(next.sessionStartedAt, null);
+  assert.notEqual(next.generation, restored.generation);
+  start(next, first + 50 * 60_000);
+  assert.equal(next.sessionStartedAt, first + 50 * 60_000);
+});
+test('legacy sessions recover the original time from history rather than the resume anchor', () => {
+  const t = initialTimer();
+  start(t, 1000); pause(t, 10_000); start(t, 50_000);
+  delete t.sessionStartedAt;
+  assert.equal(restoreSessionStartedAt(t, 1000, 100_000), true);
+  assert.equal(t.sessionStartedAt, 1000);
+  assert.equal(t.startedAt, 50_000);
+  assert.equal(t.elapsedMs, 9000);
+  assert.equal(restoreSessionStartedAt(t, 2000, 100_000), false);
+  assert.equal(t.sessionStartedAt, 1000);
+});
+test('legacy timers without history recover from the anchor and accumulated elapsed time', () => {
+  const running = initialTimer();
+  start(running, 1000); pause(running, 10_000); start(running, 50_000);
+  delete running.sessionStartedAt;
+  assert.equal(restoreSessionStartedAt(running, undefined, 100_000), true);
+  assert.equal(running.sessionStartedAt, 41_000);
+  pause(running, 60_000);
+  delete running.sessionStartedAt;
+  restoreSessionStartedAt(running, undefined, 60_000);
+  assert.equal(running.sessionStartedAt, 41_000);
+});
+test('legacy local persistence is accepted and normalized while invalid start times are rejected', () => {
+  const idle = initialTimer();
+  delete idle.sessionStartedAt;
+  assert.equal(validTimer(idle), true);
+  assert.equal(idle.sessionStartedAt, null);
+  start(idle, 1234);
+  delete idle.sessionStartedAt;
+  assert.equal(validTimer(idle), true);
+  assert.equal(idle.sessionStartedAt, 1234);
+  assert.equal(validTimer({ ...idle, sessionStartedAt: '12:00:00' }), false);
+  assert.equal(validTimer({ ...idle, sessionStartedAt: NaN }), false);
 });
 test('invalid duration values are normalized and countdown never negative', () => {
   assert.deepEqual(normalize({ title: ' ', totalMinutes: -100, qaMinutes: 1000 }), { title: '本場議程', totalMinutes: 10, qaMinutes: 4 });

@@ -7,6 +7,22 @@ import { dayString } from '../shared/history.ts';
 import { exportReport } from './export.ts';
 import './style.css';
 
+type View = 'timer' | 'halls' | 'reports';
+const views: { id: View; label: string; icon: string }[] = [
+  { id: 'timer', label: '本廳計時', icon: 'timer' },
+  { id: 'halls', label: '各廳狀態', icon: 'grid' },
+  { id: 'reports', label: '當日報表', icon: 'download' },
+];
+const clocks = [false, true].map(seconds => new Intl.DateTimeFormat('zh-TW', {
+  timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}), hourCycle: 'h23',
+}));
+function currentView(): View {
+  return views.find(view => `#${view.id}` === location.hash)?.id || 'timer';
+}
+function StartTime({ at, seconds = false }: { at: number | null; seconds?: boolean }) {
+  return at == null ? <strong>尚未開始</strong> : <time dateTime={new Date(at).toISOString()}>{clocks[Number(seconds)].format(at)}</time>;
+}
+
 const paths: Record<string, React.ReactNode> = {
   timer: <><circle cx="12" cy="14" r="8"/><path d="M10 2h4m-2 4v8l4 2"/></>,
   play: <path d="m8 5 11 7-11 7z"/>, pause: <><path d="M8 5v14M16 5v14"/></>,
@@ -20,6 +36,7 @@ const paths: Record<string, React.ReactNode> = {
   copy: <><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V3H3v13h5"/></>,
   coffee: <><path d="M4 8h13v7a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zm13 1h2a3 3 0 0 1 0 6h-2M7 2v3m5-3v3"/></>,
   bell: <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-9 12h6"/>,
+  settings: <><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></>,
   expand: <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/>,
   arrow: <path d="M4 12h16m-6-6 6 6-6 6"/>,
   link: <><path d="m10 13 4-4m-7 6-1 1a4 4 0 0 0 6 6l4-4a4 4 0 0 0 0-6M17 9l1-1a4 4 0 0 0-6-6L8 6a4 4 0 0 0 0 6"/></>,
@@ -38,11 +55,9 @@ function Modal({ title, children, close, className = '', dismissible = true }: {
 function Settings() {
   const config = store.config;
   const [draft, setDraft] = useState(config);
-  const [open, setOpen] = useState(innerWidth > 900);
   useEffect(() => setDraft(config), [config.title, config.totalMinutes, config.qaMinutes, store.hallId]);
   const commit = (data: Config) => { const value = normalize(data); setDraft(value); store.configure(value); };
-  return <details className="settings" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary>本廳設定 <Icon name="down" size={14}/></summary>
+  return <div className="settings">
     <fieldset disabled={store.state.active || !store.canOperate}>
       <label className="field">議程名稱<input maxLength={80} aria-label="議程名稱" value={draft.title} onChange={e => setDraft({ ...draft, title: e.target.value })} onBlur={() => commit(draft)}/></label>
       {(['totalMinutes', 'qaMinutes'] as const).map(key => <label className="field" key={key}>{key === 'totalMinutes' ? '議程總長' : '預留 Q&A'}
@@ -52,7 +67,7 @@ function Settings() {
         </div></label>)}
     </fieldset>
     <p className="setting-note">{store.state.active ? '計時中暫時鎖定設定。重設後即可調整。' : <>講者時間為 <strong>{config.totalMinutes - config.qaMinutes}</strong> 分鐘，已扣除預留的 Q&A。</>}</p>
-  </details>;
+  </div>;
 }
 function Reminder() {
   const popup = store.popup!;
@@ -71,17 +86,25 @@ function Reminder() {
 function HallSelection({ close, required = false }: { close: () => void; required?: boolean }) {
   const [number, setNumber] = useState('');
   const [error, setError] = useState('');
-  return <Modal title="你負責哪一廳？" close={close} dismissible={!required}>
-    <p className="muted">輸入自己的議程廳號碼，就能開始計時。其他廳的狀態會自動出現在看板上。</p>
-    <form onSubmit={e => { e.preventDefault(); setError(''); try { store.selectNumber(number); close(); } catch (e) { setError((e as Error).message); } }}>
+  const [creating, setCreating] = useState(false);
+  const disabled = store.pending || store.connection !== 'connected';
+  const enter = () => { location.hash = 'timer'; close(); };
+  return <Modal title="選擇議程廳" close={close} dismissible={!required} className="hall-picker">
+    <p className="muted">點選你負責的廳，或建立新的議程廳。</p>
+    <div className="hall-picker-grid">{store.halls.map(h => <button key={h.id} className={`hall-picker-card ${h.id === store.hallId ? 'selected' : ''}`} aria-label={h.name} aria-pressed={h.id === store.hallId} disabled={disabled} onClick={() => { store.selectHall(h.id); enter(); }}>
+      <Icon name="grid" size={22}/><strong>{h.name}</strong><small>{h.id === store.hallId ? '目前負責' : h.timer.config.title}</small>
+    </button>)}
+      <button className={`hall-picker-card create-hall ${creating ? 'selected' : ''}`} aria-expanded={creating} aria-controls="new-hall-form" disabled={disabled} onClick={() => setCreating(!creating)}><Icon name="plus" size={24}/><strong>建立議程廳</strong><small>輸入新的廳號</small></button>
+    </div>
+    {creating && <form id="new-hall-form" className="create-hall-form" onSubmit={e => { e.preventDefault(); setError(''); try { store.selectNumber(number); enter(); } catch (e) { setError((e as Error).message); } }}>
       <label className="field">議程廳號碼<input aria-label="議程廳號碼" type="text" inputMode="numeric" autoComplete="off" maxLength={3} placeholder="例如：1" value={number} onChange={e => setNumber(e.target.value)} required autoFocus/></label>
       {error && <p className="error" role="alert">{error}</p>}
-      <button className="button primary wide" disabled={store.pending || store.connection !== 'connected'}>{store.pending ? '正在進入…' : '進入我的議程廳'}</button>
-    </form>
-    <p className="small muted retention-note">同一廳輸入相同號碼即可。只有自己選擇的廳會彈出提醒。</p>
+      <button className="button primary wide" disabled={disabled}>{store.pending ? '正在進入…' : '建立並進入'}</button>
+    </form>}
+    <p className="small muted retention-note">只有你負責的廳會彈出舉牌提醒。</p>
   </Modal>;
 }
-function Reports({ close }: { close: () => void }) {
+function Reports() {
   const [day, setDay] = useState(dayString());
   const [format, setFormat] = useState<'xlsx' | 'png' | 'html'>('xlsx');
   const [busy, setBusy] = useState(false);
@@ -91,68 +114,82 @@ function Reports({ close }: { close: () => void }) {
     try { const report = await store.report(day); await exportReport(report, format); store.message('報表已下載，可自行長期保存。'); }
     catch (e) { setError(e instanceof Error ? e.message : '匯出失敗'); } finally { setBusy(false); }
   }
-  return <Modal title="匯出當日報表" close={close}>
+  return <section className="report-card" aria-label="當日報表匯出">
+    <h2>匯出議程紀錄</h2>
     <p className="muted">{store.board ? `匯出「${store.board.name}」各廳的議程狀況。` : '匯出本瀏覽器的獨立計時紀錄。'}</p>
     <form onSubmit={submit}><label className="field">報表日期（台北時間）<input aria-label="報表日期" type="date" min={dayString(Date.now() - 6 * 86_400_000)} max={dayString()} value={day} onChange={e => setDay(e.target.value)} required/></label>
       <div className="format-options">{([{ key: 'xlsx', title: 'Excel', info: '總覽、明細、操作紀錄' }, { key: 'png', title: 'PNG 圖片', info: '適合分享當日總覽' }, { key: 'html', title: 'HTML 網頁', info: '完整報表，可離線列印' }] as const).map(f => <label key={f.key} className={format === f.key ? 'selected' : ''}><input type="radio" name="format" value={f.key} checked={format === f.key} onChange={() => setFormat(f.key)}/><span><strong>{f.title}</strong><small>{f.info}</small></span></label>)}</div>
       {error && <p className="error" role="alert">{error}</p>}
       <button className="button primary wide" disabled={busy}>{busy ? '正在整理報表…' : <><Icon name="download"/>下載報表</>}</button>
     </form><p className="small muted retention-note">線上只保留最近 7 天，逾期自動刪除。匯出的檔案可自行保存。</p>
-  </Modal>;
+  </section>;
 }
 function App() {
   useSyncExternalStore(store.subscribe, store.getVersion);
-  const [modal, setModal] = useState<'' | 'hall' | 'report' | 'reset'>('');
+  const [view, setView] = useState<View>(currentView);
+  const [modal, setModal] = useState<'' | 'hall' | 'settings' | 'reset'>('');
   const hall = store.hall, timer = hall.timer, state = store.state, config = store.config;
   const accent = state.qa || timer.status === 'finished' ? 'teal' : state.remaining <= 120_000 ? 'red' : 'orange';
   useEffect(() => {
+    const changeView = () => {
+      const next = currentView();
+      if (location.hash !== `#${next}`) history.replaceState(null, '', `${location.pathname}${location.search}#${next}`);
+      setView(next);
+    };
+    changeView();
+    window.addEventListener('hashchange', changeView);
+    return () => window.removeEventListener('hashchange', changeView);
+  }, []);
+  useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !e.repeat && !(e.target as Element).closest('input,textarea,button,summary,select,[contenteditable]') && !document.querySelector('dialog[open]')) { e.preventDefault(); store.primary(); }
+      if (currentView() === 'timer' && e.code === 'Space' && !e.repeat && !(e.target as Element).closest('a,input,textarea,button,summary,select,[contenteditable]') && !document.querySelector('dialog[open]')) { e.preventDefault(); store.primary(); }
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
   }, []);
   const close = () => setModal('');
   const connected = store.connection === 'connected';
   return <div className={`app-shell accent-${accent}`}>
-    <aside className="sidebar">
-      <a className="brand" href={location.pathname} onClick={e => e.preventDefault()} aria-label="舉牌時刻首頁"><span className="brand-icon"><Icon name="timer" size={28}/></span><span><strong>舉牌時刻</strong><small>AGENDA TIMER</small></span></a>
-      <Settings/>
-      <div className="connection-section"><div className="eyebrow">我的議程廳</div>
-        <div className="board-name">{store.hallId && store.board ? hall.name : '尚未選擇'}</div>
-        <div className="connection-status"><span className={`dot ${connected ? 'online' : ''}`}/>{connected ? `${store.peers} 人在線` : '正在自動同步…'}</div>
-        <button className="button secondary wide hall-switch" onClick={() => setModal('hall')} disabled={!connected}>切換議程廳</button>
+    <header className="app-header">
+      <a className="brand" href="#timer" aria-label="舉牌時刻首頁"><span className="brand-icon"><Icon name="timer" size={26}/></span><span><strong>舉牌時刻</strong><small>AGENDA TIMER</small></span></a>
+      <div className="header-context">
+        <div className="connection-status"><span className={`dot ${connected ? 'online' : ''}`}/>{!store.code ? '獨立計時' : connected ? `${store.peers} 人在線` : '正在同步…'}</div>
+        <button className="button compact secondary hall-switch" onClick={() => setModal('hall')} disabled={!connected || store.pending} aria-label="切換議程廳"><Icon name="grid" size={16}/><span>{store.hallId && store.board ? hall.name : '選擇議程廳'}</span><Icon name="down" size={12}/></button>
       </div>
-      <div className="quiet-note"><span><Icon name="sound" size={16}/>全程靜音</span><p>計時中會盡可能保持螢幕喚醒。<br/>使用時請保持此頁開啟。</p><button className="text-btn" onClick={() => store.toggleNotifications()}><Icon name="bell" size={14}/>{store.notifications ? '已啟用靜音桌面通知' : '啟用靜音桌面通知'}</button></div>
-    </aside>
+    </header>
+    <nav className="view-nav" aria-label="主要導覽">{views.map(item => <a key={item.id} href={`#${item.id}`} aria-current={view === item.id ? 'page' : undefined}><Icon name={item.icon} size={17}/>{item.label}</a>)}</nav>
     <main>
-      <header className="page-header"><div><div className="eyebrow">{store.board ? `${store.board.name} / ${hall.name}` : '本次活動議程看板'}</div><h1>議程計時</h1><p>專心照顧現場，提醒交給我。</p></div>
-        <div className="header-actions"><button className="button compact secondary" onClick={() => setModal('report')}><Icon name="download" size={16}/><span>當日報表</span></button>
+      <header className="page-header"><div><div className="eyebrow">{store.board?.name || '本次活動'}</div><h1>{views.find(item => item.id === view)!.label}</h1><p>{view === 'timer' ? `${hall.name} · 專心照顧現場，提醒交給我。` : view === 'halls' ? '每廳獨立計時，狀態即時同步。' : '下載各廳的議程總覽與操作紀錄。'}</p></div>
+        {view === 'timer' && <div className="header-actions"><button className="button compact secondary" onClick={() => setModal('settings')}><Icon name="settings" size={16}/><span>本廳設定</span></button>
           <details className="preview-menu"><summary className="button compact secondary"><Icon name="hand" size={16}/><span>試看提醒</span><Icon name="down" size={12}/></summary><div>{(['fiveMinutes', 'twoMinutes', 'timeUp', 'sessionEnd'] as ReminderKind[]).map(kind => <button key={kind} onClick={e => { store.preview(kind); e.currentTarget.closest('details')?.removeAttribute('open'); }}>{labels[kind]}</button>)}</div></details>
+          <button className={`icon-btn notification-toggle ${store.notifications ? 'enabled' : ''}`} onClick={() => store.toggleNotifications()} aria-label={store.notifications ? '關閉靜音桌面通知' : '啟用靜音桌面通知'} title={store.notifications ? '關閉靜音桌面通知' : '啟用靜音桌面通知'} aria-pressed={store.notifications}><Icon name="bell"/></button>
           {document.fullscreenEnabled && <button className="icon-btn fullscreen" aria-label="切換全螢幕" onClick={() => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => store.message('目前無法切換全螢幕。'))}><Icon name="expand"/></button>}
-        </div>
+        </div>}
       </header>
       {store.code && !connected && <div className="reconnect-banner" role="status">{store.board ? '正在重新連線。倒數持續顯示，恢復連線後即可操作。' : '正在載入活動狀態…'}</div>}
+      {view === 'timer' && <>
       <section className="timer-card" aria-label={`${hall.name}計時器`}>
-        <div className="timer-top"><div><span className="small muted">{store.board ? `目前負責 · ${hall.name}` : '我的議程廳'}</span><h2>{config.title}</h2></div><span className={`status-pill ${timer.status === 'running' ? 'active' : ''}`}><span className="dot"/>{timer.status === 'running' ? state.qa ? 'Q&A 進行中' : '議程進行中' : '休息中'}</span></div>
+        <div className="timer-top"><div><span className="small muted">{hall.name}</span><h2>{config.title}</h2></div><span className={`status-pill ${timer.status === 'running' ? 'active' : ''}`}><span className="dot"/>{timer.status === 'running' ? state.qa ? 'Q&A 進行中' : '議程進行中' : timer.status === 'paused' ? '已暫停' : timer.status === 'finished' ? '已結束' : '尚未開始'}</span></div>
         <div className="phase-label">{timer.status === 'finished' ? '本場議程已結束' : state.qa ? 'Q&A 時間' : '講者時間'}{timer.status === 'paused' && ' · 已暫停'}</div>
         <output className="countdown" aria-label="倒數時間" role="timer" aria-live="off">{timeString(state.remaining)}</output>
+        <div className="session-start"><span>實際開始時間</span><StartTime at={timer.sessionStartedAt} seconds/></div>
         <p className="next-reminder">{timer.status === 'idle' ? '按下開始，便會自動在指定時間提醒' : timer.status === 'paused' ? '目前休息中，按繼續後接續倒數' : timer.status === 'finished' ? '辛苦了，準備迎接下一場議程' : state.next ? <>下一次提醒 <strong>{labels[state.next]}</strong><span> · {timeString(Math.max(0, threshold(state.next, config) - state.elapsed))} 後</span></> : '本場議程已完成'}</p>
         <div className="progress" aria-hidden="true"><div style={{ width: `${state.progress * 100}%` }}/></div>
         <div className="timer-actions"><button className="button primary start-btn" onClick={() => store.primary()} disabled={!store.canOperate}><Icon name={timer.status === 'running' ? 'pause' : timer.status === 'finished' ? 'arrow' : 'play'}/>{store.pending ? '正在同步…' : store.primaryLabel}</button><button className="button secondary" onClick={() => state.active ? setModal('reset') : store.action('reset')} disabled={timer.status === 'idle' || !store.canOperate}><Icon name="reset"/>重設</button></div>
       </section>
       <section className="milestones" aria-label="舉牌提醒時間"><div className="section-heading"><h2>舉牌提醒</h2><span>從按下開始起算</span></div><div className="milestone-grid">{(['fiveMinutes', 'twoMinutes', 'timeUp'] as ReminderKind[]).map((kind, i) => <article key={kind} className={`${state.next === kind ? 'next' : ''} ${timer.delivered.includes(kind) ? 'delivered' : ''}`}><div><span>0{i + 1}</span><Icon name={timer.delivered.includes(kind) ? 'check' : 'hand'} size={17}/></div><h3>{kind === 'fiveMinutes' ? '5 分鐘' : kind === 'twoMinutes' ? '2 分鐘' : '時間到'}</h3><p>第 {threshold(kind, config) / 60_000} 分鐘{timer.delivered.includes(kind) && ' · 已提醒'}</p></article>)}</div><p className="qa-note"><Icon name="coffee" size={17}/>{config.qaMinutes ? `第 ${config.totalMinutes - config.qaMinutes} 分鐘進入 Q&A · 第 ${config.totalMinutes} 分鐘提醒議程結束` : `未預留 Q&A · 第 ${config.totalMinutes} 分鐘提醒時間到`}</p></section>
-      <section className="hall-board"><div className="section-heading"><h2><Icon name="grid" size={17}/>各廳即時狀態</h2><span>每廳獨立計時</span></div>
-        {store.board ? <><div className="hall-grid">{store.halls.map(h => { const s = snapshot(h.timer, store.now); return <article key={h.id} className={`hall-card ${h.id === store.hallId ? 'current' : ''}`}><div><strong>{h.name}</strong><span className={`hall-status ${!s.resting ? 'running' : ''}`}><span className="dot"/>{s.resting ? '休息中' : s.qa ? 'Q&A 中' : '計時中'}</span></div><p>{h.timer.config.title}</p><div className="hall-bottom"><span className={s.resting ? 'resting' : ''}>{s.resting ? <><Icon name="coffee" size={16}/>{h.timer.status === 'paused' ? `已暫停 · ${timeString(s.remaining)}` : h.timer.status === 'finished' ? '本場已完成' : '尚未開始'}</> : timeString(s.remaining)}</span><small>{h.id === store.hallId ? '我負責的廳' : '同步狀態'}</small></div></article>; })}</div><p className="small muted board-footnote">只會收到自己負責議程廳的提醒，其他廳的狀態會自動更新。</p></>
+      </>}
+      {view === 'halls' && <section className="hall-board" aria-label="各廳即時狀態">
+        {store.board ? <><div className="hall-grid">{store.halls.map(h => { const s = snapshot(h.timer, store.now); return <article key={h.id} className={`hall-card ${h.id === store.hallId ? 'current' : ''}`}><div><strong>{h.name}</strong><span className={`hall-status ${!s.resting ? 'running' : ''}`}><span className="dot"/>{s.resting ? '休息中' : s.qa ? 'Q&A 中' : '計時中'}</span></div><p>{h.timer.config.title}</p><div className="hall-start"><span>實際開始時間</span><StartTime at={h.timer.sessionStartedAt}/></div><div className="hall-bottom"><span className={s.resting ? 'resting' : ''}>{s.resting ? <><Icon name="coffee" size={16}/>{h.timer.status === 'paused' ? `已暫停 · ${timeString(s.remaining)}` : h.timer.status === 'finished' ? '本場已完成' : '尚未開始'}</> : timeString(s.remaining)}</span><small>{h.id === store.hallId ? '我負責的廳' : '同步狀態'}</small></div></article>; })}</div><p className="small muted board-footnote">只會收到自己負責議程廳的提醒，其他廳的狀態會自動更新。</p></>
           : <div className="empty-board"><span className="empty-icon"><Icon name="grid" size={25}/></span><span><strong>正在載入各廳狀態</strong><small>每個廳開始使用後，狀態就會自動顯示在這裡。</small></span></div>}
-
-      </section>
-      <footer><span><Icon name="sound" size={13}/>無提示音 · 提醒在本頁中央顯示</span><span>紀錄保存 7 天 <span className="footer-dot">·</span> Asia/Taipei</span></footer>
+      </section>}
+      {view === 'reports' && <Reports/>}
     </main>
+    <footer><span><Icon name="sound" size={14}/>全程靜音 · 使用時保持此頁開啟</span><span>紀錄保留 7 天 · 台北時間</span></footer>
     {store.toast && <div className="toast" role="status">{store.toast}</div>}
     {store.popup && <Reminder/>}
     {store.board && !store.hallId && <HallSelection close={() => {}} required/>}
     {modal === 'hall' && Boolean(store.hallId) && <HallSelection close={close}/>}
-    {modal === 'report' && <Reports close={close}/>}
+    {modal === 'settings' && <Modal title="本廳設定" close={close}><Settings/><button className="button secondary wide settings-done" onClick={close}>完成</button></Modal>}
     {modal === 'reset' && <Modal title="重設本廳計時？" close={close}><p className="muted">會清除「{hall.name}」目前的倒數，保留操作紀錄。其他廳不受影響。</p><div className="modal-actions"><button className="button secondary" onClick={close} autoFocus>取消</button><button className="button primary" onClick={() => { store.action('reset'); store.dismiss(); close(); }}>重設本廳</button></div></Modal>}
 
   </div>;
