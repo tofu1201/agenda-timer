@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 test('manual timing, all reminder boundaries, pause, refresh and exports', async ({ page }, info) => {
   const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
   await page.clock.install({ time: new Date('2026-12-13T10:00:00+08:00') });
-  await page.goto('/');
+  await page.goto('./');
   await expect(page.getByRole('timer')).toHaveText('35:00');
   await expect(page.getByRole('button', { name: '開始議程', exact: true })).toBeEnabled();
   await page.screenshot({ path: info.outputPath('desktop.png'), fullPage: true });
@@ -48,7 +48,7 @@ test('manual timing, all reminder boundaries, pause, refresh and exports', async
 });
 
 test('refresh continues the running timer and preview does not start it', async ({ page }) => {
-  await page.goto('/'); await page.getByText('試看提醒', { exact: true }).click();
+  await page.goto('./'); await page.getByText('試看提醒', { exact: true }).click();
   await page.getByRole('button', { name: '剩下 5 分鐘', exact: true }).click();
   await expect(page.getByRole('dialog')).toContainText('這是試看畫面'); await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: '開始議程', exact: true })).toBeVisible();
@@ -57,7 +57,7 @@ test('refresh continues the running timer and preview does not start it', async 
 });
 
 test('mobile has no horizontal overflow and usable controls', async ({ page }, info) => {
-  await page.setViewportSize({ width: 390, height: 844 }); await page.goto('/');
+  await page.setViewportSize({ width: 390, height: 844 }); await page.goto('./');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await expect(page.getByRole('button', { name: '開始議程', exact: true })).toBeInViewport();
   await page.screenshot({ path: info.outputPath('mobile.png'), fullPage: true });
@@ -69,7 +69,7 @@ test('two people operate separate halls, see shared status and preserve shared r
   expect(result.ok()).toBeTruthy(); const { board } = await result.json();
   const ca = await browser.newContext(), cb = await browser.newContext();
   const a = await ca.newPage(), b = await cb.newPage();
-  await Promise.all([a.goto(`/#board=${board.code}`), b.goto(`/#board=${board.code}`)]);
+  await Promise.all([a.goto(`./#board=${board.code}`), b.goto(`./#board=${board.code}`)]);
   await expect(a.getByText('2 人在線')).toBeVisible();
   await b.getByRole('button', { name: '新增議程廳' }).click();
   await b.getByRole('textbox', { name: '你負責的議程廳' }).fill('B 廳');

@@ -72,7 +72,7 @@ async function png(report: DailyReport) {
     sheet.rows.forEach((row, r) => {
       ctx.fillStyle = r === 0 ? '#26364a' : r % 2 ? '#17222e' : '#1a2735'; ctx.fillRect(48, y, 1504, 54);
       let x = 64;
-      row.forEach((cell, c) => { text(cell, x, y + 35, 19, r === 0 ? '#c2d0e0' : '#edf3fa', widths[c] - 22); x += widths[c]; });
+      row.forEach((cell, c) => { text(r === 0 ? String(cell).replace('（台北）', '') : cell, x, y + 35, 19, r === 0 ? '#c2d0e0' : '#edf3fa', widths[c] - 22); x += widths[c]; });
       y += 54;
     });
     if (sheet.rows.length === 1) { text('當日尚無紀錄', 65, y + 35, 22, '#a8b7c8'); y += 54; }
