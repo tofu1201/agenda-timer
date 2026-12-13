@@ -163,8 +163,13 @@ function App() {
     <main>
       <header className="page-header"><div><div className="eyebrow">{store.board?.name || '本次活動'}</div><h1>{views.find(item => item.id === view)!.label}</h1><p>{view === 'timer' ? `${hall.name} · 專心照顧現場，提醒交給我。` : view === 'halls' ? '每廳獨立計時，狀態即時同步。' : '下載各廳的議程總覽與操作紀錄。'}</p></div>
         {view === 'timer' && <div className="header-actions"><button className="button compact secondary" onClick={() => setModal('settings')}><Icon name="settings" size={16}/><span>本廳設定</span></button>
-          <details className="preview-menu"><summary className="button compact secondary"><Icon name="hand" size={16}/><span>試看提醒</span><Icon name="down" size={12}/></summary><div>{(['fiveMinutes', 'twoMinutes', 'timeUp', 'sessionEnd'] as ReminderKind[]).map(kind => <button key={kind} onClick={e => { store.preview(kind); e.currentTarget.closest('details')?.removeAttribute('open'); }}>{labels[kind]}</button>)}</div></details>
-          <button className={`icon-btn notification-toggle ${store.notifications ? 'enabled' : ''}`} onClick={() => store.toggleNotifications()} aria-label={store.notifications ? '關閉靜音桌面通知' : '啟用靜音桌面通知'} title={store.notifications ? '關閉靜音桌面通知' : '啟用靜音桌面通知'} aria-pressed={store.notifications}><Icon name="bell"/></button>
+          <details className="preview-menu" name="timer-tools"><summary className="button compact secondary"><Icon name="hand" size={16}/><span>試看提醒</span><Icon name="down" size={12}/></summary><div>{(['fiveMinutes', 'twoMinutes', 'timeUp', 'sessionEnd'] as ReminderKind[]).map(kind => <button key={kind} onClick={e => { store.preview(kind); e.currentTarget.closest('details')?.removeAttribute('open'); }}>{labels[kind]}</button>)}</div></details>
+          <details className="notification-menu" name="timer-tools"><summary className={`button compact secondary notification-toggle ${store.notifications ? 'enabled' : ''}`}><Icon name="bell" size={16}/><span>{store.notifications ? '通知已啟用' : '通知設定'}</span></summary><div className="notification-options">
+            <p className="notification-state">{store.canNotify ? store.notifications ? '靜音桌面通知已啟用' : '靜音桌面通知尚未啟用' : '此瀏覽器不支援靜音桌面通知'}</p>
+            <button className="button secondary wide" onClick={() => store.toggleNotifications()} aria-label={store.notifications ? '關閉靜音桌面通知' : '啟用靜音桌面通知'} aria-pressed={store.notifications}>{store.notifications ? '關閉靜音通知' : '啟用靜音通知'}</button>
+            <button className="button secondary wide" onClick={() => store.testNotification()}>測試通知</button>
+            <p className="small muted">使用時保持網頁開啟。若未看到測試通知，請檢查瀏覽器與系統的通知設定。</p>
+          </div></details>
           {document.fullscreenEnabled && <button className="icon-btn fullscreen" aria-label="切換全螢幕" onClick={() => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => store.message('目前無法切換全螢幕。'))}><Icon name="expand"/></button>}
         </div>}
       </header>
@@ -196,7 +201,24 @@ function App() {
       </section>
       </>}
       {view === 'halls' && <section className="hall-board" aria-label="各廳即時狀態">
-        {store.board ? <><div className="hall-grid">{store.halls.map(h => { const s = snapshot(h.timer, store.now); return <article key={h.id} className={`hall-card ${h.id === store.hallId ? 'current' : ''} ${s.overdue ? 'overdue' : ''}`}><div><strong>{h.name}</strong><span className={`hall-status ${s.overdue ? 'overdue' : !s.resting ? 'running' : ''}`}><span className="dot"/>{h.timer.status === 'idle' && h.timer.delayed ? '已延後' : s.overdue ? h.timer.status === 'paused' ? '超時暫停' : '超時中' : s.resting ? '休息中' : s.qa ? 'Q&A 中' : '計時中'}</span></div><p>{h.timer.config.title}</p><div className="hall-start"><span>實際開始時間</span><StartTime at={h.timer.sessionStartedAt}/></div><div className="hall-bottom"><span className={s.resting ? 'resting' : ''}>{s.resting ? <><Icon name="coffee" size={16}/>{h.timer.status === 'paused' ? `已暫停 · ${s.overdue ? '+' + timeString(s.overtimeMs) : timeString(s.remaining)}` : h.timer.status === 'finished' ? '本場已完成' : h.timer.delayed ? '等待開始' : '尚未開始'}</> : s.overdue ? `+${timeString(s.overtimeMs)}` : timeString(s.remaining)}</span><small>{h.id === store.hallId ? '我負責的廳' : '同步狀態'}</small></div></article>; })}</div><p className="small muted board-footnote">只會收到自己負責議程廳的提醒，其他廳的狀態會自動更新。</p></>
+        {store.board ? <><div className="hall-grid">{store.halls.map(h => {
+          const s = snapshot(h.timer, store.now);
+          const hallSchedule = reminderSchedule(h.timer, store.now);
+          const hallDeadline = hallSchedule.find(item => item.kind === 'sessionEnd')!;
+          return <article key={h.id} className={`hall-card ${h.id === store.hallId ? 'current' : ''} ${s.overdue ? 'overdue' : ''}`}>
+            <div><strong>{h.name}</strong><span className={`hall-status ${s.overdue ? 'overdue' : !s.resting ? 'running' : ''}`}><span className="dot"/>{h.timer.status === 'idle' && h.timer.delayed ? '已延後' : s.overdue ? h.timer.status === 'paused' ? '超時暫停' : '超時中' : s.resting ? '休息中' : s.qa ? 'Q&A 中' : '計時中'}</span></div>
+            <p>{h.timer.config.title}</p>
+            <div className="hall-start"><span>實際開始時間</span><StartTime at={h.timer.sessionStartedAt}/></div>
+            <dl className="hall-schedule">{hallSchedule.slice(0, 3).map(({ kind, at, occurred }) => <div key={kind}>
+              <dt>{kind === 'fiveMinutes' ? '剩 5 分鐘' : kind === 'twoMinutes' ? '剩 2 分鐘' : '講者截止'}</dt>
+              <dd>{at !== null ? <time aria-label={`${h.name}${labels[kind]}提醒時刻`} dateTime={new Date(at).toISOString()} title={clocks[1].format(at)}>{clocks[0].format(at)}</time>
+                : <span>{occurred ? '已提醒' : h.timer.status === 'paused' ? '續計後更新' : h.timer.status === 'finished' ? '未觸發' : '開始後顯示'}</span>}</dd>
+            </div>)}</dl>
+            <p className="hall-deadline"><span>全場預定截止</span>{hallDeadline.at !== null ? <time aria-label={`${h.name}全場預定截止時刻`} dateTime={new Date(hallDeadline.at).toISOString()} title={clocks[1].format(hallDeadline.at)}>{clocks[0].format(hallDeadline.at)}</time>
+              : <span>{hallDeadline.occurred ? '已到預定時間' : h.timer.status === 'paused' ? '續計後更新' : h.timer.status === 'finished' ? '本場已結束' : '開始後顯示'}</span>}</p>
+            <div className="hall-bottom"><span className={s.resting ? 'resting' : ''}>{s.resting ? <><Icon name="coffee" size={16}/>{h.timer.status === 'paused' ? `已暫停 · ${s.overdue ? '+' + timeString(s.overtimeMs) : timeString(s.remaining)}` : h.timer.status === 'finished' ? '本場已完成' : h.timer.delayed ? '等待開始' : '尚未開始'}</> : s.overdue ? `+${timeString(s.overtimeMs)}` : timeString(s.remaining)}</span><small>{h.id === store.hallId ? '我負責的廳' : '同步狀態'}</small></div>
+          </article>;
+        })}</div><p className="small muted board-footnote">只會收到自己負責議程廳的提醒，其他廳的狀態會自動更新。</p></>
           : <div className="empty-board"><span className="empty-icon"><Icon name="grid" size={25}/></span><span><strong>正在載入各廳狀態</strong><small>每個廳開始使用後，狀態就會自動顯示在這裡。</small></span></div>}
       </section>}
       {view === 'reports' && <Reports/>}

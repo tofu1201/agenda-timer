@@ -27,6 +27,7 @@ export class AgendaStore {
   private clockSynced = false;
   private wake?: WakeLockSentinel;
   private desktop?: Notification;
+  private notificationsEnabled = read<boolean>(localStorage, 'notifications', false) === true;
   private lastPurge = 0;
   private pendingId = '';
   private soloTest = import.meta.env.DEV && new URLSearchParams(location.search).has('solo');
@@ -38,7 +39,6 @@ export class AgendaStore {
   pending = false;
   popup?: { kind: ReminderKind; preview: boolean; hallName: string; config: Config };
   toast = '';
-  notifications = read(localStorage, 'notifications', false);
   readonly canNotify = 'Notification' in window && 'silent' in Notification.prototype && window.isSecureContext;
   readonly canSync = Boolean(API);
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => this.listeners.delete(fn); };
@@ -85,6 +85,7 @@ export class AgendaStore {
     return remote ? { ...remote, timer: this.engines.get(remote.id) || remote.timer } : this.local;
   }
   get state() { return snapshot(this.hall.timer, this.now); }
+  get notifications() { return this.notificationsEnabled && this.canNotify && Notification.permission === 'granted'; }
   get canOperate() { return !this.pending && (this.board ? this.connection === 'connected' && this.board.halls.some(h => h.id === this.hallId) : this.soloTest || !API); }
   get config() { return this.hall.timer.config; }
   get halls(): Hall[] { return this.board?.halls.map(h => ({ ...h, timer: this.engines.get(h.id) || h.timer })) || []; }
@@ -170,27 +171,49 @@ export class AgendaStore {
   dismiss() { this.popup = undefined; this.desktop?.close(); this.emit(); }
   private remind(kind: ReminderKind) {
     this.popup = { kind, preview: false, hallName: this.hall.name, config: this.config };
-    if (this.canNotify && this.notifications && Notification.permission === 'granted' && !document.hasFocus()) {
-      try {
-        this.desktop?.close();
-        this.desktop = new Notification(`${this.hall.name} · ${labels[kind]}`, {
-          body: kind === 'sessionEnd' || kind === 'timeUp' && this.config.qaMinutes === 0
-            ? '本場預定時間已到，請確認是否仍在進行。' : '請確認並舉牌提醒講者。', silent: true,
-          tag: 'agenda-timer', icon: new URL('icon.svg', document.baseURI).href,
-        });
-        this.desktop.onclick = () => { window.focus(); this.desktop?.close(); };
-      } catch { /* central reminder remains available */ }
+    if (this.notifications) this.showNotification(`${this.hall.name} · ${labels[kind]}`,
+      kind === 'sessionEnd' || kind === 'timeUp' && this.config.qaMinutes === 0
+        ? '本場預定時間已到，請確認是否仍在進行。' : '請確認並舉牌提醒講者。');
+  }
+  private showNotification(title: string, body: string) {
+    const failure = '桌面通知未能送出，請檢查瀏覽器與系統的通知設定；中央提醒仍會正常顯示。';
+    try {
+      this.desktop?.close();
+      this.desktop = new Notification(title, {
+        body, silent: true, tag: 'agenda-timer', icon: new URL('icon.svg', document.baseURI).href,
+      });
+      this.desktop.onclick = () => { window.focus(); this.desktop?.close(); };
+      this.desktop.onerror = () => this.message(failure);
+      return true;
+    } catch { /* central reminder remains available */
+      this.message(failure);
+      return false;
     }
   }
-  async toggleNotifications() {
-    if (!this.canNotify) { this.message('此瀏覽器不支援靜音桌面通知，仍會顯示中央提醒。'); return; }
-    if (this.notifications) { this.notifications = false; }
-    else {
-      const permission = await Notification.requestPermission();
-      if (permission !== 'granted') { this.message('未開啟桌面通知，中央提醒仍會正常顯示。'); return; }
-      this.notifications = true;
+  private async allowNotifications() {
+    if (!this.canNotify) { this.message('此瀏覽器不支援靜音桌面通知，仍會顯示中央提醒。'); return false; }
+    try {
+      const permission = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
+      if (permission === 'granted') return true;
+      this.message(permission === 'denied' ? '桌面通知權限已封鎖，請至瀏覽器網站設定允許通知。' : '尚未允許桌面通知，中央提醒仍會正常顯示。');
+    } catch {
+      this.message('無法取得桌面通知權限，請檢查瀏覽器的通知設定。');
     }
-    write(localStorage, 'notifications', this.notifications); this.emit();
+    return false;
+  }
+  async toggleNotifications() {
+    if (this.notifications) this.notificationsEnabled = false;
+    else {
+      if (!await this.allowNotifications()) return;
+      this.notificationsEnabled = true;
+    }
+    write(localStorage, 'notifications', this.notificationsEnabled); this.emit();
+  }
+  async testNotification() {
+    if (!await this.allowNotifications()) return;
+    if (this.showNotification(`${this.hall.name} · 靜音測試通知`, '這是靜音測試，議程計時會照常進行。')) {
+      this.message('已送出靜音測試通知，請查看系統通知中心。');
+    }
   }
   private async updateWake() {
     if (this.hall.timer.status !== 'running' || document.hidden) {

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { unzipSync, strFromU8 } from 'fflate';
 import fs from 'node:fs/promises';
-import type { DailyReport } from '../../shared/types.ts';
+import type { Board, DailyReport } from '../../shared/types.ts';
 
 async function navigate(page: Page, name: '本廳計時' | '各廳狀態' | '當日報表') {
   await page.getByRole('navigation', { name: '主要導覽' }).getByRole('link', { name, exact: true }).click();
@@ -170,6 +170,92 @@ test('reminder clock times follow the running timer across delay, navigation, re
   await expect(page.getByRole('timer')).toHaveText('05:00');
   await expect(page.getByRole('dialog')).toContainText('剩下 5 分鐘');
   await expect(page.locator('.milestone-grid article').first()).toContainText('已提醒');
+});
+
+test('hall cards show another hall reminder clocks without changing its timer', async ({ page, context }) => {
+  const startedAt = Date.parse('2026-12-13T12:00:00+08:00');
+  let now = startedAt + 300000;
+  const board: Board = { code: 'event', name: '本次活動', createdAt: startedAt, lastActivity: startedAt, halls: [{
+    id: 'hall-one', name: '第1廳', revision: 0,
+    timer: { config: { title: '第一廳議程', totalMinutes: 40, qaMinutes: 5 }, status: 'running',
+      elapsedMs: 0, startedAt, sessionStartedAt: startedAt, delayed: false, generation: 'first-session', delivered: [] },
+  }, {
+    id: 'hall-two', name: '第2廳', revision: 0,
+    timer: { config: { title: '第二廳議程', totalMinutes: 40, qaMinutes: 5 }, status: 'idle',
+      elapsedMs: 0, startedAt: null, sessionStartedAt: null, delayed: false, generation: 'second-session', delivered: [] },
+  }] };
+  const commands: unknown[] = [];
+  let publish = () => {};
+  let storeModuleUrl = '';
+  page.on('request', request => { if (new URL(request.url()).pathname === '/src/store.ts') storeModuleUrl = request.url(); });
+  await page.clock.setFixedTime(now);
+  await context.routeWebSocket('**/api/event/connect', socket => {
+    publish = () => socket.send(JSON.stringify({ type: 'state', board, serverNow: now, peers: 1 }));
+    socket.onMessage(raw => {
+      if (raw === 'ping') { socket.send('pong'); return; }
+      const message = JSON.parse(String(raw));
+      if (message.type === 'sync') socket.send(JSON.stringify({ type: 'clock', clientTime: message.clientTime, serverNow: message.clientTime }));
+      else commands.push(message);
+    });
+    publish();
+  });
+  const timerState = () => page.evaluate(async moduleUrl => {
+    const { store } = await import(moduleUrl);
+    return store.halls.find((hall: { id: string }) => hall.id === 'hall-one').timer;
+  }, storeModuleUrl);
+  const running = structuredClone(board.halls[0].timer);
+  await page.goto('./');
+  await enterHall(page, '2');
+  await expect(page.getByRole('region', { name: '第2廳計時器', exact: true })).toBeVisible();
+  await navigate(page, '各廳狀態');
+  const observedHall = page.locator('.hall-card', { hasText: '第1廳' });
+  const schedule = observedHall.locator('.hall-schedule');
+  const reminderTimes = observedHall.locator('.hall-schedule time, .hall-deadline time');
+  await expect(page.locator('.hall-card .hall-schedule')).toHaveCount(2);
+  await expect(page.locator('.hall-card.current')).toContainText('第2廳');
+  await expect(schedule.locator('dt')).toHaveText(['剩 5 分鐘', '剩 2 分鐘', '講者截止']);
+  await expect(observedHall.locator('.hall-start time')).toHaveAttribute('datetime', '2026-12-13T04:00:00.000Z');
+  await expect(reminderTimes).toHaveText(['12:30', '12:33', '12:35', '12:40']);
+  for (const [label, at] of [
+    ['剩下 5 分鐘提醒時刻', '2026-12-13T04:30:00.000Z'],
+    ['剩下 2 分鐘提醒時刻', '2026-12-13T04:33:00.000Z'],
+    ['時間到提醒時刻', '2026-12-13T04:35:00.000Z'],
+    ['全場預定截止時刻', '2026-12-13T04:40:00.000Z'],
+  ]) await expect(observedHall.getByLabel(`第1廳${label}`, { exact: true })).toHaveAttribute('datetime', at);
+  expect(await timerState()).toEqual(running);
+  now += 60000;
+  await page.clock.setFixedTime(now);
+  await expect(observedHall.locator('.hall-bottom')).toContainText('29:00');
+  await navigate(page, '當日報表');
+  now += 120000;
+  await page.clock.setFixedTime(now);
+  await navigate(page, '本廳計時');
+  await expect(page.getByRole('timer')).toHaveText('35:00');
+  await navigate(page, '各廳狀態');
+  await expect(observedHall.locator('.hall-bottom')).toContainText('27:00');
+  await expect(reminderTimes).toHaveText(['12:30', '12:33', '12:35', '12:40']);
+  expect(await timerState()).toEqual(running);
+  board.halls[0].revision += 1;
+  board.halls[0].timer = { ...running, status: 'paused', elapsedMs: 480000, startedAt: null };
+  publish();
+  await expect(reminderTimes).toHaveCount(0);
+  await expect(observedHall.getByText('續計後更新', { exact: true })).toHaveCount(4);
+  now += 120000;
+  await page.clock.setFixedTime(now);
+  await expect(observedHall.locator('.hall-bottom')).toContainText('已暫停 · 27:00');
+  expect(await timerState()).toEqual(board.halls[0].timer);
+  board.halls[0].revision += 1;
+  board.halls[0].timer = { ...board.halls[0].timer, status: 'running', startedAt: now };
+  publish();
+  await expect(reminderTimes).toHaveText(['12:32', '12:35', '12:37', '12:42']);
+  await expect(observedHall.locator('.hall-start time')).toHaveAttribute('datetime', '2026-12-13T04:00:00.000Z');
+  expect(await timerState()).toEqual(board.halls[0].timer);
+  await expect(page.locator('.reminder')).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(reminderTimes).toHaveText(['12:32', '12:35', '12:37', '12:42']);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(await timerState()).toEqual(board.halls[0].timer);
+  expect(commands).toEqual([]);
 });
 
 test('settings use a modal, preview does not start timing, and refresh preserves the start time', async ({ page }) => {
